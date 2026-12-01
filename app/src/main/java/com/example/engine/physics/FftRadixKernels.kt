@@ -30,6 +30,18 @@ internal class FftRadixKernels {
 
     private val tmpRe = FloatArray(n)
     private val tmpIm = FloatArray(n)
+    // 256² capillary synthesis is rare (wind jumps). Keep the working set off the allocator
+    // so a rebuild does not dump ~2MB of short-lived arrays into the GL frame.
+    private val colRe256 = FloatArray(microN)
+    private val colIm256 = FloatArray(microN)
+    private val capRe = FloatArray(microSize)
+    private val capIm = FloatArray(microSize)
+    private val capHRe = FloatArray(microSize)
+    private val capHIm = FloatArray(microSize)
+    private val capKAxis = FloatArray(microN)
+    private val capGRe = FloatArray(microSize)
+    private val capGIm = FloatArray(microSize)
+    private val capBytes = ByteArray(microSize * 4)
 
     fun ifft2D64(re: FloatArray, im: FloatArray) {
         for (row in 0 until n) {
@@ -52,8 +64,6 @@ internal class FftRadixKernels {
     }
 
     fun ifft2D256(re: FloatArray, im: FloatArray) {
-        val colRe = FloatArray(microN)
-        val colIm = FloatArray(microN)
         for (row in 0 until microN) {
             val base = row * microN
             ifft1DInPlace(re, im, base, stride = 1, n = microN, bitRev = bitRev256, cosTab = cosTab256, sinTab = sinTab256)
@@ -61,14 +71,14 @@ internal class FftRadixKernels {
         for (col in 0 until microN) {
             for (r in 0 until microN) {
                 val idx = r * microN + col
-                colRe[r] = re[idx]
-                colIm[r] = im[idx]
+                colRe256[r] = re[idx]
+                colIm256[r] = im[idx]
             }
-            ifft1DInPlace(colRe, colIm, offset = 0, stride = 1, n = microN, bitRev = bitRev256, cosTab = cosTab256, sinTab = sinTab256)
+            ifft1DInPlace(colRe256, colIm256, offset = 0, stride = 1, n = microN, bitRev = bitRev256, cosTab = cosTab256, sinTab = sinTab256)
             for (r in 0 until microN) {
                 val idx = r * microN + col
-                re[idx] = colRe[r]
-                im[idx] = colIm[r]
+                re[idx] = colRe256[r]
+                im[idx] = colIm256[r]
             }
         }
     }
@@ -88,31 +98,26 @@ internal class FftRadixKernels {
         val along = 1f - 0.45f * crossWind.coerceIn(0f, 1f)
         val wx = cos(windDirRad) * along + (-sin(windDirRad)) * crossWind
         val wz = sin(windDirRad) * along + cos(windDirRad) * crossWind
-        val re = FloatArray(microSize)
-        val im = FloatArray(microSize)
-        val kAxis = FloatArray(microN) { idx ->
+        for (idx in 0 until microN) {
             val signed = if (idx < microN / 2) idx else idx - microN
-            (2.0 * PI * signed / FftOceanSpectrum.L2).toFloat()
+            capKAxis[idx] = (2.0 * PI * signed / FftOceanSpectrum.L2).toFloat()
         }
-
-        val gReA = FloatArray(microSize)
-        val gImA = FloatArray(microSize)
-        fillGaussianField(gReA, gImA, seed = 0x3C9A17E1)
+        fillGaussianField(capGRe, capGIm, seed = 0x3C9A17E1)
 
         val lWind = (max(windSpeed, 6f) * max(windSpeed, 6f)) / GRAVITY
         val lWind2 = lWind * lWind
 
         for (phasePass in 0 until 2) {
             val phaseShift = if (phasePass == 0) 0f else 1.85f
-            val hRe = FloatArray(microSize)
-            val hIm = FloatArray(microSize)
+            capHRe.fill(0f)
+            capHIm.fill(0f)
             var energy = 0.0
 
             for (iz in 0 until microN) {
-                val kz = kAxis[iz]
+                val kz = capKAxis[iz]
                 val row = iz * microN
                 for (ix in 0 until microN) {
-                    val kx = kAxis[ix]
+                    val kx = capKAxis[ix]
                     val idx = row + ix
                     val k2 = kx * kx + kz * kz
                     if (k2 < 1e-4f) continue
@@ -128,11 +133,11 @@ internal class FftRadixKernels {
                     val ang = sqrt(GRAVITY * k) * phaseShift
                     val c = cos(ang)
                     val s = sin(ang)
-                    val gr = gReA[idx] * mag
-                    val gi = gImA[idx] * mag
-                    hRe[idx] = gr * c - gi * s
-                    hIm[idx] = gr * s + gi * c
-                    energy += (hRe[idx] * hRe[idx] + hIm[idx] * hIm[idx]) * k2.toDouble()
+                    val gr = capGRe[idx] * mag
+                    val gi = capGIm[idx] * mag
+                    capHRe[idx] = gr * c - gi * s
+                    capHIm[idx] = gr * s + gi * c
+                    energy += (capHRe[idx] * capHRe[idx] + capHIm[idx] * capHIm[idx]) * k2.toDouble()
                 }
             }
 
@@ -140,41 +145,40 @@ internal class FftRadixKernels {
             val norm = 0.42f / slopeRms
             val mask = microN - 1
             for (iz in 0 until microN) {
-                val kz = kAxis[iz]
+                val kz = capKAxis[iz]
                 val negZ = (microN - iz) and mask
                 val row = iz * microN
                 val negRow = negZ * microN
                 for (ix in 0 until microN) {
-                    val kx = kAxis[ix]
+                    val kx = capKAxis[ix]
                     val negX = (microN - ix) and mask
                     val idx = row + ix
                     val negIdx = negRow + negX
 
-                    val hr = (hRe[idx] + hRe[negIdx]) * 0.5f * norm
-                    val hi = (hIm[idx] - hIm[negIdx]) * 0.5f * norm
-                    re[idx] = -kz * hr - kx * hi
-                    im[idx] = kx * hr - kz * hi
+                    val hr = (capHRe[idx] + capHRe[negIdx]) * 0.5f * norm
+                    val hi = (capHIm[idx] - capHIm[negIdx]) * 0.5f * norm
+                    capRe[idx] = -kz * hr - kx * hi
+                    capIm[idx] = kx * hr - kz * hi
                 }
             }
 
-            ifft2D256(re, im)
+            ifft2D256(capRe, capIm)
 
-            val bytes = ByteArray(microSize * 4)
             for (i in 0 until microSize) {
-                val sx = re[i]
-                val sz = im[i]
+                val sx = capRe[i]
+                val sz = capIm[i]
                 val slopeMag = sqrt(sx * sx + sz * sz)
                 val ridge = (slopeMag * 1.45f).coerceIn(0f, 1f)
                 val b = i * 4
-                bytes[b] = encodeSigned(sx, FftOceanSpectrum.MICRO_SLOPE_SCALE)
-                bytes[b + 1] = encodeSigned(sz, FftOceanSpectrum.MICRO_SLOPE_SCALE)
-                bytes[b + 2] = encodeUnit(ridge)
-                bytes[b + 3] = 255.toByte()
+                capBytes[b] = encodeSigned(sx, FftOceanSpectrum.MICRO_SLOPE_SCALE)
+                capBytes[b + 1] = encodeSigned(sz, FftOceanSpectrum.MICRO_SLOPE_SCALE)
+                capBytes[b + 2] = encodeUnit(ridge)
+                capBytes[b + 3] = 255.toByte()
             }
 
             val dst = if (phasePass == 0) microTexABuffer else microTexBBuffer
             dst.clear()
-            dst.put(bytes)
+            dst.put(capBytes)
             dst.position(0)
         }
     }

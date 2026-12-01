@@ -143,6 +143,14 @@ class FftOceanSpectrum {
     private var lastMicroWindSpeed = -1f
     private var lastMicroCross = -1f
 
+    // Pause / dt=0 replay: heights depend only on simTime + spectrum, and foam is idempotent at dt=0.
+    private var steppedOnce = false
+    private var lastStepTime = 0f
+    private var lastChop = -1f
+    private var lastFoldWaveHeight = -1f
+    private var lastFoamWindward = -1f
+    private var lastFoamDecay = -1f
+
     init {
         for (i in 0 until N) {
             val signed = if (i < N / 2) i else i - N
@@ -163,13 +171,17 @@ class FftOceanSpectrum {
     fun resetTemporalFoam() {
         persistentFoam0.fill(0f)
         persistentFoam1.fill(0f)
+        steppedOnce = false
     }
 
     /**
      * Rebuilds h0(k) JONSWAP base spectra when wind speed, wind direction, or wave height changes,
      * executes packed 64x64 2D Inverse FFTs, and advances temporal persistent advected foam.
+     *
+     * Returns false when the call is a frozen replay (same time, dt ≈ 0, same chop/foam inputs)
+     * and the GPU textures are already current. Callers should skip the texture upload.
      */
-    fun step(simTime: Float, params: SimulationParams, dt: Float = 0.016f) {
+    fun step(simTime: Float, params: SimulationParams, dt: Float = 0.016f): Boolean {
         val windSpeed = params.windSpeed.coerceIn(1.5f, 32f)
         val windDirRad = Math.toRadians(params.windDirectionDeg.toDouble()).toFloat()
         val waveHeight = params.waveHeight.coerceIn(0.10f, 2.5f)
@@ -233,6 +245,27 @@ class FftOceanSpectrum {
             }
         }
 
+        val foamWindward = params.foamWindwardStrength.coerceIn(0f, 1.5f)
+        val foamDecay = params.foamDecayTime.coerceIn(0.4f, 12f)
+        // Playing frames always advance simTime or pass dt > 0, so this only catches pause and resets.
+        if (steppedOnce &&
+            !spectrumChanged &&
+            dt <= 1e-5f &&
+            simTime == lastStepTime &&
+            chop == lastChop &&
+            waveHeight == lastFoldWaveHeight &&
+            foamWindward == lastFoamWindward &&
+            foamDecay == lastFoamDecay
+        ) {
+            return false
+        }
+        lastStepTime = simTime
+        lastChop = chop
+        lastFoldWaveHeight = waveHeight
+        lastFoamWindward = foamWindward
+        lastFoamDecay = foamDecay
+        steppedOnce = true
+
         FftSpectralMath.evaluateTimeSpectrum(h0Re0, h0Im0, omega0, simTime, htRe0, htIm0)
         FftSpectralMath.evaluateTimeSpectrum(h0Re1, h0Im1, omega1, simTime, htRe1, htIm1)
         FftSpectralMath.evaluateTimeSpectrum(h0ReM, h0ImM, omegaM, simTime, htReM, htImM)
@@ -295,9 +328,9 @@ class FftOceanSpectrum {
 
         val wx = cos(windDirRad)
         val wz = sin(windDirRad)
-        val advectSpeed = (0.36f + windSpeed * 0.032f) * params.foamWindwardStrength.coerceIn(0f, 1.5f)
+        val advectSpeed = (0.36f + windSpeed * 0.032f) * foamWindward
         val safeDt = dt.coerceIn(0f, 0.05f)
-        val decayTau = params.foamDecayTime.coerceIn(0.4f, 12f)
+        val decayTau = foamDecay
         FftFoamAndSampling.advectAndAccumulateFoam(
             persistent = persistentFoam0, instantCrest = fold0, tempFoam = tempFoam,
             tileL = tileL0, velX = wx * advectSpeed, velZ = wz * advectSpeed,
@@ -310,6 +343,7 @@ class FftOceanSpectrum {
         )
 
         packGpuTextures()
+        return true
     }
 
     fun invertDisplacement(worldX: Float, worldZ: Float, dispScale: Float, out: FloatArray) {

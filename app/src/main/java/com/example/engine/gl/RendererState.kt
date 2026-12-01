@@ -78,7 +78,6 @@ internal class RendererState {
     var fftMicroTexB = 0
     var fftMacroDispTex = 0
     var maxAnisotropy = 1f
-    val gpuFft = GpuButterflyFft()
     var foamTex = 0
     var wakeTex = 0
     var coastalTex = 0
@@ -438,7 +437,6 @@ internal class RendererState {
         allocFieldTexture(swashTex, CoastalSwashField.SWASH_N)
         allocHalfFloatTexture(bathyTex, CoastalSwashField.BAKE_N)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
-        gpuFft.init()
     }
 
     fun uploadCoastalSwashTextures(forceBaked: Boolean) {

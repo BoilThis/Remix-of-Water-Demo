@@ -129,8 +129,8 @@ class WaterSurfaceField {
     private val scratchSample = FloatArray(4)
     private val scratchWake = FloatArray(3)
 
-    fun stepFftSpectrum(simTime: Float, params: SimulationParams, dt: Float = 0.016f) {
-        fftSpectrum.step(simTime, params, dt)
+    fun stepFftSpectrum(simTime: Float, params: SimulationParams, dt: Float = 0.016f): Boolean {
+        return fftSpectrum.step(simTime, params, dt)
     }
 
     fun ensureCoastalBaked() {

@@ -171,8 +171,10 @@ class WaterEngineRenderer(
             }
             state.camera.update(dt, state.simTime, params, state.waterSurface)
         } else {
-            state.waterSurface.stepFftSpectrum(state.simTime, params, scaledDt)
-            state.uploadFftTextures(forceMicro = false)
+            // CPU grids are the buoyancy source of truth. Skip the upload when a paused frame did not change them.
+            if (state.waterSurface.stepFftSpectrum(state.simTime, params, scaledDt)) {
+                state.uploadFftTextures(forceMicro = false)
+            }
             // CPU FFT heights are freshly uploaded in fftDispTex0/fftNormTex1 for buoyancy & slopes;
             // skip duplicate 14-pass GPU butterfly FBO switches each frame to save ~4ms on mobile GPUs.
             if (!params.paused) {

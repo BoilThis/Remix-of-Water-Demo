@@ -113,17 +113,17 @@ internal class TankAndSprayPasses(private val state: RendererState) {
         } else {
             val pbfProg = state.pbfProg
             GLES30.glUseProgram(pbfProg)
-            GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(pbfProg, "uViewProj"), 1, false, state.camera.viewProjMatrix, 0)
-            GLES30.glUniform3fv(GLES30.glGetUniformLocation(pbfProg, "uCamPos"), 1, state.camera.camPos, 0)
-            GLES30.glUniform3fv(GLES30.glGetUniformLocation(pbfProg, "uSunDir"), 1, sunDir, 0)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(pbfProg, "uParticleRadius"), 0.165f)
+            GLES30.glUniformMatrix4fv(state.uLoc(pbfProg, "uViewProj"), 1, false, state.camera.viewProjMatrix, 0)
+            GLES30.glUniform3fv(state.uLoc(pbfProg, "uCamPos"), 1, state.camera.camPos, 0)
+            GLES30.glUniform3fv(state.uLoc(pbfProg, "uSunDir"), 1, sunDir, 0)
+            GLES30.glUniform1f(state.uLoc(pbfProg, "uParticleRadius"), 0.165f)
             GLES30.glBindVertexArray(sphere.vao)
             GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, sphere.indexCount, GLES30.GL_UNSIGNED_INT, 0, count)
         }
 
         // 6. Tank glass wireframe & translucent glass enclosure
         GLES30.glUseProgram(solidProg)
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(solidProg, "uViewProj"), 1, false, state.camera.viewProjMatrix, 0)
+        GLES30.glUniformMatrix4fv(state.uLoc(solidProg, "uViewProj"), 1, false, state.camera.viewProjMatrix, 0)
         GLES30.glDepthMask(false)
         Matrix.setIdentityM(state.modelMatrix, 0)
         GLES30.glUniformMatrix4fv(locModel, 1, false, state.modelMatrix, 0)
@@ -162,30 +162,30 @@ internal class TankAndSprayPasses(private val state: RendererState) {
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         GLES30.glUseProgram(ssfrDepthProg)
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(ssfrDepthProg, "uView"), 1, false, state.camera.viewMatrix, 0)
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(ssfrDepthProg, "uProj"), 1, false, state.camera.projMatrix, 0)
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(ssfrDepthProg, "uParticleRadius"), 0.195f)
+        GLES30.glUniformMatrix4fv(state.uLoc(ssfrDepthProg, "uView"), 1, false, state.camera.viewMatrix, 0)
+        GLES30.glUniformMatrix4fv(state.uLoc(ssfrDepthProg, "uProj"), 1, false, state.camera.projMatrix, 0)
+        GLES30.glUniform1f(state.uLoc(ssfrDepthProg, "uParticleRadius"), 0.195f)
         GLES30.glBindVertexArray(bill.vao)
         GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, bill.indexCount, GLES30.GL_UNSIGNED_INT, 0, count)
 
         // Step B: Narrow-Range Separable Bilateral Depth Smoothing (Horizontal -> Vertical)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glUseProgram(ssfrBlurProg)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(ssfrBlurProg, "uBlurRadius"), state.governor.ssfrBlurRadius)
+        GLES30.glUniform1i(state.uLoc(ssfrBlurProg, "uBlurRadius"), state.governor.ssfrBlurRadius)
         GLES30.glBindVertexArray(quad.vao)
 
         // Horizontal pass
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targets.ssfrBlurHFbo)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, targets.ssfrRawTex)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(ssfrBlurProg, "uDepthTex"), 0)
-        GLES30.glUniform2f(GLES30.glGetUniformLocation(ssfrBlurProg, "uTexelStep"), 1f / targets.ssfrWidth, 0f)
+        GLES30.glUniform1i(state.uLoc(ssfrBlurProg, "uDepthTex"), 0)
+        GLES30.glUniform2f(state.uLoc(ssfrBlurProg, "uTexelStep"), 1f / targets.ssfrWidth, 0f)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, quad.indexCount, GLES30.GL_UNSIGNED_INT, 0)
 
         // Vertical pass
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targets.ssfrBlurVFbo)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, targets.ssfrBlurHTex)
-        GLES30.glUniform2f(GLES30.glGetUniformLocation(ssfrBlurProg, "uTexelStep"), 0f, 1f / targets.ssfrHeight)
+        GLES30.glUniform2f(state.uLoc(ssfrBlurProg, "uTexelStep"), 0f, 1f / targets.ssfrHeight)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, quad.indexCount, GLES30.GL_UNSIGNED_INT, 0)
 
         // Step C: Composite Glossy Normal-Reconstructed Liquid Surface onto Screen
@@ -201,14 +201,14 @@ internal class TankAndSprayPasses(private val state: RendererState) {
         GLES30.glUseProgram(ssfrCompositeProg)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, targets.ssfrBlurVTex)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(ssfrCompositeProg, "uSmoothedTex"), 0)
-        GLES30.glUniform2f(GLES30.glGetUniformLocation(ssfrCompositeProg, "uTexelSize"), 1f / targets.ssfrWidth, 1f / targets.ssfrHeight)
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(ssfrCompositeProg, "uProj"), 1, false, state.camera.projMatrix, 0)
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(ssfrCompositeProg, "uInvProj"), 1, false, state.invProjMatrix, 0)
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(ssfrCompositeProg, "uInvView"), 1, false, state.invViewMatrix, 0)
-        GLES30.glUniform3fv(GLES30.glGetUniformLocation(ssfrCompositeProg, "uCamPos"), 1, state.camera.camPos, 0)
-        GLES30.glUniform3fv(GLES30.glGetUniformLocation(ssfrCompositeProg, "uSunDir"), 1, sunDir, 0)
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(ssfrCompositeProg, "uStormFactor"), stormFactor)
+        GLES30.glUniform1i(state.uLoc(ssfrCompositeProg, "uSmoothedTex"), 0)
+        GLES30.glUniform2f(state.uLoc(ssfrCompositeProg, "uTexelSize"), 1f / targets.ssfrWidth, 1f / targets.ssfrHeight)
+        GLES30.glUniformMatrix4fv(state.uLoc(ssfrCompositeProg, "uProj"), 1, false, state.camera.projMatrix, 0)
+        GLES30.glUniformMatrix4fv(state.uLoc(ssfrCompositeProg, "uInvProj"), 1, false, state.invProjMatrix, 0)
+        GLES30.glUniformMatrix4fv(state.uLoc(ssfrCompositeProg, "uInvView"), 1, false, state.invViewMatrix, 0)
+        GLES30.glUniform3fv(state.uLoc(ssfrCompositeProg, "uCamPos"), 1, state.camera.camPos, 0)
+        GLES30.glUniform3fv(state.uLoc(ssfrCompositeProg, "uSunDir"), 1, sunDir, 0)
+        GLES30.glUniform1f(state.uLoc(ssfrCompositeProg, "uStormFactor"), stormFactor)
 
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, quad.indexCount, GLES30.GL_UNSIGNED_INT, 0)
         GLES30.glBindVertexArray(0)
