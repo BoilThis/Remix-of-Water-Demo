@@ -1,0 +1,135 @@
+<resources>
+    <string name="app_name">TideForge Water Lab</string>
+
+    <!-- Modes -->
+    <string name="mode_ocean">Ocean</string>
+    <string name="mode_coastal">Coast</string>
+    <string name="mode_particle_tank">Tank</string>
+
+    <!-- Presets -->
+    <string name="preset_tropical_cove">Tropical Cove</string>
+    <string name="preset_tropical_cove_desc">Turquoise shallows, wet sand &amp; chromatic caustics</string>
+    <string name="preset_golden_hour">Golden Sunset</string>
+    <string name="preset_golden_hour_desc">Amber horizon glow, palm reflections &amp; HDR sun glitter</string>
+    <string name="preset_open_ocean">Open Ocean Swell</string>
+    <string name="preset_open_ocean_desc">Deep indigo rollers, Kelvin wakes &amp; buoys</string>
+    <string name="preset_atlantic_storm">Atlantic Storm</string>
+    <string name="preset_atlantic_storm_desc">Gale chop, whitecap lace, rain &amp; sea spray</string>
+    <string name="preset_dam_break">PBF Dam Break</string>
+    <string name="preset_dam_break_desc">Incompressible 3D fluid column collapse</string>
+    <string name="preset_wave_chamber">Wave Chamber</string>
+    <string name="preset_wave_chamber_desc">Oscillating paddle tank with splash foam</string>
+
+    <!-- Tabs -->
+    <string name="tab_presets">Presets</string>
+    <string name="tab_waves">Physics</string>
+    <string name="tab_optics">Optics</string>
+    <string name="tab_props">Objects</string>
+
+    <!-- Actions & Accessibility -->
+    <string name="action_controls">Controls</string>
+    <string name="action_orbit_mode">Orbit Camera</string>
+    <string name="action_stir_mode">Stir Water</string>
+    <string name="action_drop_prop">Drop Prop</string>
+    <string name="action_boat_wake">Boat Wake</string>
+    <string name="action_rain">Rain</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_play">Resume</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_reset_camera">Reset Camera</string>
+    <string name="action_spawn_buoy">Marker Buoy</string>
+    <string name="action_spawn_crate">Wooden Crate</string>
+    <string name="action_spawn_boat">Patrol Boat</string>
+    <string name="action_clear_props">Clear Props</string>
+    <string name="action_trigger_dam">Drop Dam</string>
+    <string name="action_toggle_paddle">Wave Paddle</string>
+    <string name="action_anchor_drop">Drop Anchor</string>
+    <string name="action_anchor_weigh">Weigh Anchor</string>
+
+    <!-- Parameter Labels -->
+    <string name="label_wind_speed">Wind Speed</string>
+    <string name="label_wind_dir">Wind Direction</string>
+    <string name="label_wave_height">Wave Height</string>
+    <string name="label_choppiness">Choppiness</string>
+    <string name="label_peak_wavelength">Peak Wavelength</string>
+    <string name="label_cross_wind">Cross-Wind Chop</string>
+    <string name="label_foam_decay">Foam Lifetime</string>
+    <string name="label_jerlov">Jerlov Water Color</string>
+    <string name="label_ssr">Screen Reflections</string>
+    <string name="label_sun_elevation">Sun Elevation</string>
+    <string name="label_sun_azimuth">Sun Azimuth</string>
+    <string name="label_cloud_coverage">Cloud Cover</string>
+    <string name="label_cloud_type">Cloud Formation</string>
+    <string name="label_cloud_altitude">Cloud Altitude</string>
+    <string name="label_atmosphere_haze">Haze &amp; Sunbeams</string>
+    <string name="label_cloud_shadows">Cloud Shadows</string>
+    <string name="section_sky_atmosphere">Sky &amp; 24h Atmosphere</string>
+    <string name="section_volumetric_clouds">Volumetric Clouds</string>
+    <string name="section_water_optics">Water Optics</string>
+    <string name="label_fresnel">Fresnel Reflection</string>
+    <string name="label_surface_detail">Surface Detail</string>
+    <string name="label_foam_threshold">Foam Lace</string>
+    <string name="label_sss">Subsurface Glow</string>
+    <string name="label_caustics">Chromatic Caustics</string>
+    <string name="label_water_clarity">Water Clarity</string>
+    <string name="label_god_rays">Underwater God Rays</string>
+    <string name="label_rain_intensity">Rain Intensity</string>
+    <string name="label_spray">Bow &amp; Crest Spray</string>
+    <string name="label_boat_autopilot">Patrol Boat Autopilot</string>
+    <string name="label_boat_anchor">Drop Boat Anchor</string>
+    <string name="label_follow_boat">Follow Boat Camera</string>
+    <string name="label_boat_weight">Vessel Weight</string>
+    <string name="label_boat_engine_power">Engine Power</string>
+    <string name="label_active_vessel">Active Vessel</string>
+    <string name="label_tank_liquid_surface">Smooth Liquid Surface</string>
+    <string name="label_pbf_substeps">PBF Substeps</string>
+    <string name="label_surface_tension">Surface Tension</string>
+    <string name="label_viscosity">XSPH Viscosity</string>
+    <string name="label_quality_tier">Render Quality (LOD)</string>
+
+    <!-- Quality Tiers -->
+    <string name="quality_auto">Auto</string>
+    <string name="quality_low">Low</string>
+    <string name="quality_medium">Med</string>
+    <string name="quality_high">High</string>
+
+    <!-- Vessel Helm Status -->
+    <string name="status_anchored">ANCHORED</string>
+    <string name="status_beached">BEACHED</string>
+    <string name="status_planing">PLANING</string>
+    <string name="status_airborne">AIRBORNE</string>
+    <string name="status_autopilot">AUTO</string>
+    <string name="status_drifting">DRIFT</string>
+
+    <!-- Sky Free-Flight Camera -->
+    <string name="sky_fly_cruise">CRUISE</string>
+    <string name="sky_fly_fast">FAST</string>
+    <string name="sky_fly_up">UP</string>
+    <string name="sky_fly_down">DN</string>
+    <string name="sky_fly_alt_fmt">ALT %1$dm</string>
+
+    <!-- Hint & Status -->
+    <string name="hint_orbit">Drag to orbit • Pinch to zoom • Double-tap to reset</string>
+    <string name="hint_captain">Captain’s helm • Drag to look around • Steer with thumbstick</string>
+    <string name="hint_sky_fly">Drag to look &amp; steer • Push stick to fly where you look</string>
+    <string name="hint_split">Waterline split view • Drag to look around the meniscus</string>
+    <string name="hint_dive">Underwater reef view • Look up for Snell’s Window &amp; sun rays</string>
+    <string name="hint_stir_ocean">Tap or drag water to inject ripples &amp; wakes</string>
+    <string name="hint_stir_tank">Drag inside tank to stir fluid particles</string>
+    <string name="cd_toggle_sheet">Toggle simulation controls sheet</string>
+    <string name="cd_touch_mode">Switch between orbit camera and water stir mode</string>
+    <string name="cd_camera_view_mode">Cycle Orbit, Captain Helm, Sky Fly, Split Waterline, and Underwater Dive camera views</string>
+    <string name="cd_drop_object">Drop floating buoyant object</string>
+    <string name="cd_toggle_rain">Toggle rain ripples and spray</string>
+    <string name="cd_toggle_pause">Pause or resume simulation</string>
+    <string name="cd_reset_scene">Reset current simulation scene</string>
+    <string name="cd_toggle_boat">Toggle boat wake autopilot</string>
+    <string name="cd_boat_thumbstick">Boat steering and throttle thumbstick</string>
+    <string name="cd_sky_flight_stick">Fly where you look speed and strafe stick</string>
+    <string name="cd_sky_fly_up">Ascend sky camera altitude</string>
+    <string name="cd_sky_fly_down">Descend sky camera altitude</string>
+    <string name="cd_sky_fly_boost">Toggle sky camera cruise or fast speed</string>
+    <string name="cd_toggle_anchor">Drop or weigh boat anchor</string>
+    <string name="cd_follow_boat">Toggle camera following the boat</string>
+    <string name="cd_switch_vessel">Switch active vessel</string>
+</resources>

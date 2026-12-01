@@ -1,0 +1,8 @@
+{
+  "name": "Remix TideForge Water Lab",
+  "description": "Native Android OpenGL ES 3.0 water and fluid simulation engine featuring open ocean waves, coastal shore caustics, buoyancy physics, and a 3D Position-Based Fluids particle tank.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
