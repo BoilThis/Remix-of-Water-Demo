@@ -290,15 +290,20 @@ internal object EnvironmentShaders {
             float wetFactor = (1.0 - smoothstep(-0.08, wetHighWater + (grain - 0.5) * 0.12, vWorldPos.y)) * (1.0 - vegMask);
             float slickFilm = (1.0 - smoothstep(-0.04, instantRunup + 0.09 + (grain - 0.5) * 0.06, vWorldPos.y)) * (1.0 - vegMask);
 
-            // Couple real-time dynamic swash drying hysteresis & live swash sheet when inside coastal domain
+            // Inside the cove the swash map replaces the sine wash. R is water on the
+            // sand right now. B is the drying band and falls off over about 9 seconds.
             if (uHasCoastalSwash == 1) {
                 vec2 swashUv = vec2((vWorldPos.x + 96.0) / 192.0, (vWorldPos.z + 80.0) / 136.0);
                 if (swashUv.x > 0.01 && swashUv.x < 0.99 && swashUv.y > 0.01 && swashUv.y < 0.99) {
                     float swashEdge = smoothstep(0.01, 0.08, swashUv.x) * (1.0 - smoothstep(0.92, 0.99, swashUv.x))
                                     * smoothstep(0.01, 0.08, swashUv.y) * (1.0 - smoothstep(0.92, 0.99, swashUv.y));
                     vec4 sw = texture(uSwashTex, swashUv);
-                    wetFactor = clamp(max(wetFactor, sw.b * swashEdge * (1.0 - vegMask)), 0.0, 1.0);
-                    slickFilm = clamp(max(slickFilm, smoothstep(0.04, 0.36, sw.r) * swashEdge * (1.0 - vegMask)), 0.0, 1.0);
+                    float sheet = smoothstep(0.04, 0.24, sw.r);
+                    float drying = sw.b;
+                    float shoreBand = (1.0 - smoothstep(0.45, 1.35, vWorldPos.y)) * (1.0 - vegMask);
+                    float submerged = (1.0 - smoothstep(-0.16, 0.04, vWorldPos.y)) * (1.0 - vegMask);
+                    wetFactor = clamp(max(submerged, max(sheet, drying) * shoreBand) * swashEdge, 0.0, 1.0);
+                    slickFilm = clamp(max(submerged * 0.85, sheet * shoreBand) * swashEdge, 0.0, 1.0);
                 }
             }
 
@@ -313,9 +318,11 @@ internal object EnvironmentShaders {
                 N = normalize(N + vec3(sandRippleN.x + pebbleN.x + rockStrataSlope * 0.5, 0.0, sandRippleN.y + pebbleN.y + rockStrataSlope * 0.4) * microBumpFade);
             }
 
-            // Saturated wet sand darkens & warms subtly; slick water film enhances pebble contrast too
-            vec3 wetSandTint = albedo * vec3(0.49, 0.45, 0.40);
-            albedo = mix(albedo, wetSandTint, wetFactor);
+            // Drying sand is darker and dull. The mirror film is only where water is still on it.
+            vec3 dryingTint = albedo * vec3(0.58, 0.56, 0.52);
+            vec3 sheetTint = albedo * vec3(0.32, 0.36, 0.40);
+            albedo = mix(albedo, dryingTint, wetFactor);
+            albedo = mix(albedo, sheetTint, slickFilm);
 
             float cloudVis = sampleCloudShadow(
                 vWorldPos, sunDir, uCloudType, uCloudCoverage, uCloudAltitude,
@@ -334,12 +341,12 @@ internal object EnvironmentShaders {
                 vec3 H = normalize(L + V);
                 if (wetFactor > 0.02) {
                     float filmNoise = 0.85 + 0.15 * sin(vWorldPos.x * 5.0 - uTime * 2.0 + vWorldPos.z * 3.5);
-                    float wetPow = mix(42.0, 118.0, clamp(slickFilm + pebblePresence * 0.35, 0.0, 1.0));
-                    float wetSpec = pow(max(dot(N, H), 0.0001), wetPow) * wetFactor * (0.45 + 0.85 * slickFilm) * filmNoise * (1.0 - uStormFactor * 0.68) * cloudVis * sunShadowRaw;
+                    float wetPow = mix(28.0, 140.0, clamp(slickFilm, 0.0, 1.0));
+                    float wetSpec = pow(max(dot(N, H), 0.0001), wetPow) * (wetFactor * 0.10 + slickFilm * 0.95) * filmNoise * (1.0 - uStormFactor * 0.55) * cloudVis * sunShadowRaw;
                     float wetFresnel = pow(max(1.0 - max(dot(N, V), 0.0), 0.0001), 3.2);
                     vec3 wetSky = computeAtmosphereSky(reflect(-V, N), sunDir, uStormFactor, uAtmosphereHaze, uTime, false);
-                    color = mix(color, wetSky * 0.88, slickFilm * wetFresnel * 0.52 * (1.0 - uStormFactor * 0.45));
-                    color += sunColor * wetSpec * 0.72;
+                    color = mix(color, wetSky * 0.92, slickFilm * wetFresnel * 0.78 * (1.0 - uStormFactor * 0.35));
+                    color += sunColor * wetSpec * 0.55;
                 }
                 if (vegMask < 0.3 && wetFactor < 0.4) {
                     float quartzSparkle = pow(valueNoise(vWorldPos.xz * 26.0), 7.0) * (1.0 - vegMask) * (1.0 - wetFactor);

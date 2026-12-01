@@ -231,6 +231,7 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
             includeCoverage = true
         )
         state.bindSunShadowUniforms(solidProg, shadowTexUnit = 2)
+        state.bindSolidWetnessTextures(solidProg, params)
 
         val locModel = state.uLoc(solidProg, "uModel")
         val locColor = state.uLoc(solidProg, "uColor")
@@ -341,6 +342,7 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
             includeCoverage = true
         )
         state.bindSunShadowUniforms(solidProg, shadowTexUnit = 2)
+        state.bindSolidWetnessTextures(solidProg, params)
 
         val locModel = state.uLoc(solidProg, "uModel")
         val locColor = state.uLoc(solidProg, "uColor")

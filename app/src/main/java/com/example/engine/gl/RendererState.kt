@@ -163,6 +163,19 @@ internal class RendererState {
         GLES30.glUniform1i(uLoc(program, "uShadowPcfTaps"), governor.effectiveTier.shadowPcfTaps)
     }
 
+    /** Swash sheet (unit 3) and FFT height (unit 4) for wet sand, rocks, pilings, and hull stains. */
+    fun bindSolidWetnessTextures(program: Int, params: com.example.engine.model.SimulationParams) {
+        val hasSwash = params.mode == SimulationMode.COASTAL_SHORE && swashTex != 0
+        GLES30.glUniform1i(uLoc(program, "uHasCoastalSwash"), if (hasSwash) 1 else 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (swashTex != 0) swashTex else fftNormTex0)
+        GLES30.glUniform1i(uLoc(program, "uSwashTex"), 3)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fftDispTex0)
+        GLES30.glUniform1i(uLoc(program, "uDispTex0"), 4)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
     fun bindCloudAtmosphereUniforms(
         program: Int,
         params: com.example.engine.model.SimulationParams,

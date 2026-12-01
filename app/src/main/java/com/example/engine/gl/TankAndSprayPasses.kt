@@ -45,6 +45,7 @@ internal class TankAndSprayPasses(private val state: RendererState) {
         GLES30.glUniform2f(state.uLoc(solidProg, "uWindDir"), 1f, 0f)
         GLES30.glUniform1f(state.uLoc(solidProg, "uWindSpeed"), 0f)
         GLES30.glUniform1i(state.uLoc(solidProg, "uHasShadowMap"), 0)
+        state.bindSolidWetnessTextures(solidProg, params)
 
         val locModel = state.uLoc(solidProg, "uModel")
         val locColor = state.uLoc(solidProg, "uColor")

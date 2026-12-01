@@ -63,11 +63,23 @@ internal object SolidAndPbfShaders {
         uniform int uCloudShadowsEnabled;
         uniform vec2 uWindDir;
         uniform float uWindSpeed;
+        uniform sampler2D uSwashTex;
+        uniform int uHasCoastalSwash;
+        uniform sampler2D uDispTex0;
 
         $GLSL_TONEMAP_COMMON
         $GLSL_SHADOW_COMMON
         $GLSL_NOISE_COMMON
         $GLSL_SKY_COMMON
+
+        vec4 sampleShoreSwash(vec2 xz) {
+            if (uHasCoastalSwash != 1) return vec4(0.0);
+            vec2 uv = vec2((xz.x + 96.0) / 192.0, (xz.y + 80.0) / 136.0);
+            if (uv.x < 0.02 || uv.x > 0.98 || uv.y < 0.02 || uv.y > 0.98) return vec4(0.0);
+            float edge = smoothstep(0.02, 0.08, uv.x) * (1.0 - smoothstep(0.92, 0.98, uv.x))
+                       * smoothstep(0.02, 0.08, uv.y) * (1.0 - smoothstep(0.92, 0.98, uv.y));
+            return texture(uSwashTex, uv) * edge;
+        }
 
         void main() {
             if (uClipMode == 1 && vWorldPos.y < -0.08) discard;
@@ -130,13 +142,19 @@ internal object SolidAndPbfShaders {
                 float grain = fbm2(vWorldPos.xz * 2.1 + vec2(vWorldPos.y * 1.6));
                 float strata = sin(vWorldPos.y * 11.0 + grain * 4.2) * 0.5 + 0.5;
                 float crevice = valueNoise(vWorldPos.xz * 7.5 + vWorldPos.y * 5.0);
-                float wetBase = 1.0 - smoothstep(-0.1, 0.68, vWorldPos.y);
-                float moss = smoothstep(0.58, 0.88, N.y) * smoothstep(0.40, 1.20, vWorldPos.y);
+                vec4 sw = sampleShoreSwash(vWorldPos.xz);
+                float sheet = smoothstep(0.05, 0.30, sw.r);
+                float drying = sw.b;
+                float lowerFace = 1.0 - smoothstep(0.38, 0.82, N.y);
+                float nearWater = 1.0 - smoothstep(-0.02, 0.70, vWorldPos.y);
+                float submerged = 1.0 - smoothstep(-0.40, 0.02, vWorldPos.y);
+                float wetBase = clamp(max(submerged, max(sheet, drying) * lowerFace * (0.30 + 0.70 * nearWater)), 0.0, 1.0);
+                float moss = smoothstep(0.58, 0.88, N.y) * smoothstep(0.40, 1.20, vWorldPos.y) * (1.0 - wetBase);
                 vec3 basalt = mix(uColor.rgb * 0.62, uColor.rgb * 1.08, strata * 0.65 + crevice * 0.35);
                 base = mix(basalt, uAccentColor, moss * 0.60);
-                base *= mix(1.0, 0.52, wetBase);
-                specPow = mix(24.0, 88.0, wetBase);
-                specStr = mix(0.16, 0.54, wetBase);
+                base *= mix(1.0, mix(0.58, 0.40, sheet), wetBase);
+                specPow = mix(24.0, mix(46.0, 120.0, sheet), wetBase);
+                specStr = mix(0.16, mix(0.26, 0.70, sheet), wetBase);
             } else if (uPatternType == 8) {
                 // Commercial 41.5m Container Freighter steel hull: copper-red antifouling, crisp white boot-stripe, deep navy freeboard, utility steel deck
                 float aboveWaterline = smoothstep(0.36, 0.46, vLocalPos.y);
@@ -223,12 +241,25 @@ internal object SolidAndPbfShaders {
                 float grain = fbm2(vec2(vWorldPos.x * 4.5 + vWorldPos.y * 1.2, vWorldPos.z * 2.2));
                 float woodFiber = sin(vWorldPos.x * 22.0 + grain * 5.0) * 0.5 + 0.5;
                 vec3 dryWood = mix(uColor.rgb * 0.78, uAccentColor * 1.05, woodFiber * 0.55 + grain * 0.45);
-                float wetWaterline = 1.0 - smoothstep(-0.25, 0.55, vWorldPos.y);
+                vec4 sw = sampleShoreSwash(vWorldPos.xz);
+                float sheet = smoothstep(0.05, 0.28, sw.r);
+                float drying = sw.b;
+                float piling = 1.0 - smoothstep(0.42, 0.80, N.y);
+                float deck = smoothstep(0.72, 0.92, N.y);
+                float submerged = 1.0 - smoothstep(-0.55, 0.02, vWorldPos.y);
+                float splash = (1.0 - smoothstep(0.02, 0.48, vWorldPos.y)) * piling;
+                // Swash under the pier is "wet" because the seabed is underwater. Keep that
+                // off the posts above the splash, and let drying climb only a short way.
+                float recede = max(sheet, drying) * (1.0 - smoothstep(0.12, 0.72, vWorldPos.y)) * piling;
+                float pilingWet = clamp(max(max(submerged, splash), recede), 0.0, 1.0);
+                // Deck stays dry. Only the underside and low curbs pick up spray.
+                float deckSplash = sheet * (1.0 - deck) * (1.0 - smoothstep(0.20, 0.85, vWorldPos.y));
+                float wetWaterline = clamp(max(pilingWet, deckSplash), 0.0, 1.0);
                 float barnacleBand = (1.0 - smoothstep(-0.85, 0.15, vWorldPos.y)) * smoothstep(0.45, 0.78, valueNoise(vWorldPos.xz * 14.0 + vWorldPos.y * 8.0));
-                base = mix(dryWood, dryWood * vec3(0.42, 0.44, 0.38), wetWaterline * 0.85);
+                base = mix(dryWood, dryWood * vec3(0.40, 0.44, 0.40), wetWaterline * mix(0.55, 0.88, max(sheet, submerged)));
                 base = mix(base, vec3(0.22, 0.28, 0.20), barnacleBand * 0.55);
-                specPow = mix(22.0, 92.0, wetWaterline);
-                specStr = mix(0.16, 0.55, wetWaterline);
+                specPow = mix(22.0, mix(40.0, 110.0, max(sheet, submerged)), wetWaterline);
+                specStr = mix(0.16, mix(0.24, 0.62, max(sheet, submerged)), wetWaterline);
             } else if (uPatternType == 16) {
                 // Iridescent schooling tropical reef fish scales with bright dorsal stripe
                 float scaleShimmer = 0.86 + 0.14 * sin(vLocalPos.z * 34.0 + vLocalPos.y * 18.0);
@@ -236,6 +267,17 @@ internal object SolidAndPbfShaders {
                 base = mix(uColor.rgb * scaleShimmer, vec3(0.92, 0.96, 0.98), belly * 0.48);
                 specPow = 110.0;
                 specStr = 0.72;
+            }
+
+            // Dark waterline stain on hull paint. Not a wet-hull shader.
+            if (uPatternType == 3 || uPatternType == 8 || uPatternType == 9 || uPatternType == 11) {
+                float seaY = (textureLod(uDispTex0, vWorldPos.xz / max(uTileL0, 1.0), 0.0).g * 2.0 - 1.0) * 3.2;
+                float above = vWorldPos.y - seaY;
+                float stain = smoothstep(-0.16, 0.02, above) * (1.0 - smoothstep(0.06, 0.34, above));
+                stain *= 1.0 - smoothstep(0.58, 0.86, N.y);
+                base = mix(base, base * vec3(0.42, 0.50, 0.48), stain * 0.82);
+                specPow = mix(specPow, 110.0, stain * 0.45);
+                specStr = mix(specStr, max(specStr, 0.62), stain * 0.5);
             }
 
             float cloudVis = sampleCloudShadow(
