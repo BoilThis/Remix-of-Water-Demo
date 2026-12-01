@@ -383,15 +383,32 @@ internal object WaterShaders {
             mat2 rotMicro = mat2(0.82, -0.57, 0.57, 0.82);
             vec2 microUvB = (rotMicro * vWorldPos.xz) / (uTileLengths.z * 0.29) - windDriftB;
 
+            // Layer C: same capillary map, ~3x the wavelength of A and ~1/3 the world drift.
+            // A broad slow ripple stops the two fine scrolls from reading as one crawling sheet.
+            mat2 rotBroad = mat2(0.31, -0.95, 0.95, 0.31);
+            vec2 windDriftC = (uWindDir * 0.92 + perpWind * 0.28) * (uTime * (0.016 + uWindSpeed * 0.0014));
+            vec2 microUvC = (rotBroad * vWorldPos.xz) / (uTileLengths.z * 2.85) - windDriftC;
+
             vec4 mA = texture(uMicroTexA, microUvA);
             vec4 mB = texture(uMicroTexB, microUvB);
+            vec4 mC = texture(uMicroTexA, microUvC);
             vec2 slopeMicroA = (mA.rg * 2.0 - 1.0) * 1.65;
             vec2 slopeMicroB = (mB.rg * 2.0 - 1.0) * 1.65;
+            vec2 slopeMicroC = (mC.rg * 2.0 - 1.0) * 1.65;
             vec2 slopeMicroBWorld = vec2(
                 slopeMicroB.x * 0.82 + slopeMicroB.y * 0.57,
                 -slopeMicroB.x * 0.57 + slopeMicroB.y * 0.82
             );
-            vec2 microSlope = (slopeMicroA * 0.34 * microFade + slopeMicroBWorld * 0.19 * fineFade) * windCap * detailScale;
+            vec2 slopeMicroCWorld = vec2(
+                slopeMicroC.x * 0.31 + slopeMicroC.y * 0.95,
+                -slopeMicroC.x * 0.95 + slopeMicroC.y * 0.31
+            );
+            float broadFade = 1.0 - smoothstep(48.0, 160.0, camDist);
+            vec2 microSlope = (
+                slopeMicroA * 0.34 * microFade +
+                slopeMicroBWorld * 0.19 * fineFade +
+                slopeMicroCWorld * 0.15 * broadFade
+            ) * windCap * detailScale;
 
             // 2. Hybrid Path-Aligned Symmetric Kelvin V-Wake + Subtle Dispersive Ripple Slopes
             vec2 wakeSlope = vec2(0.0);
