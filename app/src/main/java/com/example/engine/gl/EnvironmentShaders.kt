@@ -145,43 +145,61 @@ internal object EnvironmentShaders {
         $GLSL_BATHY_COMMON
         $GLSL_SKY_COMMON
 
-        // Procedural cellular beach pebbles: returns vec3(mask, toneSeed, edgeShade)
+        // Scattered beach stones. The lattice is warped and rotated so stones
+        // don't sit in world-aligned rows, and each stone is an ellipse.
         vec3 evalBeachPebbles(vec2 xz, float scale) {
-            vec2 p = xz * scale;
+            vec2 warp = vec2(
+                fbm2(xz * 0.33 + vec2(2.1, 8.4)),
+                fbm2(xz * 0.33 + vec2(9.2, 1.7))
+            ) - 0.5;
+            mat2 rot = mat2(0.8910, -0.4540, 0.4540, 0.8910);
+            vec2 p = rot * ((xz + warp * (1.35 / max(scale, 0.001))) * scale);
             vec2 n = floor(p);
             vec2 f = fract(p);
             float minDist = 8.0;
             float secondDist = 8.0;
             float cellId = 0.0;
+            vec2 bestCell = n;
             for (int j = -1; j <= 1; j++) {
                 for (int i = -1; i <= 1; i++) {
                     vec2 g = vec2(float(i), float(j));
                     vec2 cell = n + g;
                     float hA = hash21(cell);
                     float hB = hash21(cell + vec2(37.2, 19.7));
-                    vec2 o = vec2(0.18, 0.18) + vec2(hA, hB) * 0.64;
+                    vec2 o = vec2(0.08, 0.08) + vec2(hA, hB) * 0.84;
                     vec2 r = g + o - f;
-                    float d = dot(r, r);
+                    float ang = hash21(cell + vec2(4.2, 8.8)) * 6.2831853;
+                    float cs = cos(ang);
+                    float sn = sin(ang);
+                    vec2 rr = vec2(r.x * cs + r.y * sn, -r.x * sn + r.y * cs);
+                    float stretch = 0.55 + hash21(cell + vec2(1.3, 6.4)) * 0.9;
+                    rr.x *= stretch;
+                    float d = dot(rr, rr);
                     if (d < minDist) {
                         secondDist = minDist;
                         minDist = d;
                         cellId = hA;
+                        bestCell = cell;
                     } else if (d < secondDist) {
                         secondDist = d;
                     }
                 }
             }
             float edge = sqrt(secondDist) - sqrt(minDist);
-            float presence = step(0.42, hash21(n + vec2(cellId * 11.3, 5.1)));
-            float pebbleMask = smoothstep(0.05, 0.17, edge) * (1.0 - smoothstep(0.16, 0.34, minDist)) * presence;
-            float dome = clamp(1.0 - minDist * 2.8, 0.25, 1.0);
+            float presence = smoothstep(0.22, 0.58, hash21(bestCell + vec2(cellId * 11.3, 5.1)));
+            float rad = 0.10 + hash21(bestCell + vec2(8.1, 2.4)) * 0.18;
+            float pebbleMask = smoothstep(0.035, 0.12, edge) * (1.0 - smoothstep(rad, rad + 0.14, minDist)) * presence;
+            float dome = clamp(1.0 - minDist * 2.4, 0.2, 1.0);
             return vec3(pebbleMask, cellId, dome);
         }
 
         void main() {
             if (uClipMode == 1 && vWorldPos.y < -0.08) discard;
 
-            vec3 N = normalize(vNormal);
+            // Baked bathymetry gradient, not the coarse mesh normal. The seabed
+            // grid is sparse offshore, and its vertex normals shade as squares.
+            vec3 sbInfo = sampleCoastalBathy(vWorldPos.xz, 1);
+            vec3 N = normalize(vec3(-sbInfo.g, 1.0, -sbInfo.b));
             vec3 sunDir = normalize(uSunDir);
             vec3 L = getCelestialLightDir(sunDir);
             vec3 V = normalize(uCamPos - vWorldPos);
@@ -244,7 +262,6 @@ internal object EnvironmentShaders {
             }
 
             // Live FFT Wave-Synced Shoreline Wet Sand (advances with incoming wave crests & drains cleanly with glossy sheen)
-            vec3 sbInfo = sampleCoastalBathy(vWorldPos.xz, 1);
             vec2 shoreOutward = normalize(-vec2(sbInfo.y, sbInfo.z) + vec2(1e-5, 0.0));
             float windFacing = dot(shoreOutward, -windDir);
             float windExposure = mix(0.28, 1.22, smoothstep(-0.65, 0.75, windFacing));
