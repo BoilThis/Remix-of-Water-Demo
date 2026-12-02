@@ -262,10 +262,10 @@ internal object CommonShadowShaders {
             if (mode == 0) {
                 return vec3(-14.5 + 1.4 * sin(xz.x * 0.08) * cos(xz.y * 0.07), 0.0, 0.0);
             }
-            // One floor everywhere. The baked map is only a slope hint near the beach.
-            // A second formula outside that map was drawing a rectangle in the water.
+            // One floor everywhere. Far from the islands the cheap shelf matches
+            // the full function, and the blend sits so far out it cannot draw a ring.
             float r = length(xz - vec2(0.0, -16.0));
-            float farW = smoothstep(145.0, 190.0, r);
+            float farW = smoothstep(240.0, 360.0, r);
             vec2 shelfD = vec2(xz.x / 76.0, (xz.y + 24.0) / 54.0);
             float hFar = -9.6 + 8.0 * exp(-dot(shelfD, shelfD))
                 + 0.20 * sin(xz.x * 0.14 + 0.6) * cos(xz.y * 0.16 - 0.4);

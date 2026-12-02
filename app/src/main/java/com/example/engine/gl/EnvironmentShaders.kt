@@ -385,10 +385,6 @@ internal object EnvironmentShaders {
                 float shallowBoost = smoothstep(0.02, 0.24, depth);
                 float caustDay = getDayFactor(sunDir);
                 float caustVis = mix(0.04, 1.0, caustDay * caustDay) * (1.0 - smoothstep(60.0, 380.0, camDist));
-                vec2 coveUv = vec2((vWorldPos.x + 96.0) / 192.0, (vWorldPos.z + 80.0) / 136.0);
-                float coveFade = smoothstep(-0.04, 0.28, coveUv.x) * (1.0 - smoothstep(0.72, 1.04, coveUv.x))
-                               * smoothstep(-0.04, 0.28, coveUv.y) * (1.0 - smoothstep(0.72, 1.04, coveUv.y));
-                caustVis *= mix(0.22, 1.0, coveFade);
                 color += caustics * sunColor * uCausticIntensity * depthFade * shallowBoost * totalUnderShadow * cloudVis * 0.38 * caustVis;
                 color *= mix(0.54, 1.0, hullShadow);
             }

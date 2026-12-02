@@ -94,9 +94,9 @@ internal object WaterShaders {
             // Hybrid SDF-Refracted Peeling Shore Breakers & Thin Foreshore Swash Sheet
             if (uMode == 1 && uHasCoastalSwash == 1) {
                 vec2 coastalUv = vec2((baseXZ.x + 96.0) / 192.0, (baseXZ.y + 80.0) / 136.0);
-                if (coastalUv.x > 0.01 && coastalUv.x < 0.99 && coastalUv.y > 0.01 && coastalUv.y < 0.99) {
-                    float coastalEdge = smoothstep(0.01, 0.08, coastalUv.x) * (1.0 - smoothstep(0.92, 0.99, coastalUv.x))
-                                      * smoothstep(0.01, 0.08, coastalUv.y) * (1.0 - smoothstep(0.92, 0.99, coastalUv.y));
+                if (coastalUv.x > 0.0 && coastalUv.x < 1.0 && coastalUv.y > 0.0 && coastalUv.y < 1.0) {
+                    float coastalEdge = smoothstep(0.0, 0.28, coastalUv.x) * (1.0 - smoothstep(0.72, 1.0, coastalUv.x))
+                                      * smoothstep(0.0, 0.28, coastalUv.y) * (1.0 - smoothstep(0.72, 1.0, coastalUv.y));
                     vec4 sw = textureLod(uSwashTex, coastalUv, 0.0);
                     float boreLift = sw.a * 0.26 * farFade * coastalEdge;
                     float swashLift = sw.r * 0.34 * farFade * coastalEdge * (1.0 - smoothstep(0.6, 3.2, stillDepth));
@@ -539,9 +539,9 @@ internal object WaterShaders {
             vec2 breakerSlope = vec2(0.0);
             if (uMode == 1 && uHasCoastalSwash == 1) {
                 vec2 coastalUv = vec2((vWorldPos.x + 96.0) / 192.0, (vWorldPos.z + 80.0) / 136.0);
-                if (coastalUv.x > 0.01 && coastalUv.x < 0.99 && coastalUv.y > 0.01 && coastalUv.y < 0.99) {
-                    float coastalEdge = smoothstep(0.01, 0.09, coastalUv.x) * (1.0 - smoothstep(0.91, 0.99, coastalUv.x))
-                                      * smoothstep(0.01, 0.09, coastalUv.y) * (1.0 - smoothstep(0.91, 0.99, coastalUv.y));
+                if (coastalUv.x > 0.0 && coastalUv.x < 1.0 && coastalUv.y > 0.0 && coastalUv.y < 1.0) {
+                    float coastalEdge = smoothstep(0.0, 0.28, coastalUv.x) * (1.0 - smoothstep(0.72, 1.0, coastalUv.x))
+                                      * smoothstep(0.0, 0.28, coastalUv.y) * (1.0 - smoothstep(0.72, 1.0, coastalUv.y));
                     coastalData = texture(uCoastalTex, coastalUv);
                     swashData = texture(uSwashTex, coastalUv) * coastalEdge;
                     vec2 surfDir = normalize(coastalData.gb * 2.0 - 1.0 + vec2(1e-4, 0.0));
@@ -631,7 +631,14 @@ internal object WaterShaders {
                 float waterLinearZ = linearizeDepth(gl_FragCoord.z, uNearFar.x, uNearFar.y);
                 float sceneLinearZ = linearizeDepth(texture(uSceneDepthTex, screenUv).r, uNearFar.x, uNearFar.y);
                 rawWaterDist = max(sceneLinearZ - waterLinearZ, 0.0);
-                isSolidObstacle = (uMode == 0) || (rawWaterDist < safeDepth - 0.14);
+                bool noGround = sceneLinearZ > uNearFar.y * 0.90;
+                isSolidObstacle = !noGround && ((uMode == 0) || (rawWaterDist < safeDepth - 0.14));
+
+                if (noGround) {
+                    float absorb = exp(-safeDepth * (0.34 / clarity));
+                    waterBody = mix(deepScatter, shallowScatter, clamp(absorb, 0.0, 1.0));
+                    waterBody *= (0.68 + 0.44 * NdotL);
+                } else {
 
                 // Snell refraction UV perturbation with above-water hull/rock/beach rejection (zero bleed!)
                 float effectiveDist = isSolidObstacle ? rawWaterDist : safeDepth;
@@ -703,6 +710,14 @@ internal object WaterShaders {
                         }
                     }
                 }
+                float pastDisk = smoothstep(150.0, 185.0, length(vWorldPos.xz));
+                if (pastDisk > 0.001) {
+                    float absorb = exp(-safeDepth * (0.34 / clarity));
+                    vec3 analyticBody = mix(deepScatter, shallowScatter, clamp(absorb, 0.0, 1.0));
+                    analyticBody *= (0.68 + 0.44 * NdotL);
+                    waterBody = mix(waterBody, analyticBody, pastDisk);
+                }
+                }
             } else {
                 float absorb = exp(-safeDepth * (0.34 / clarity));
                 waterBody = mix(deepScatter, shallowScatter, clamp(absorb, 0.0, 1.0));
@@ -713,11 +728,8 @@ internal object WaterShaders {
                 waterBody *= (0.68 + 0.44 * NdotL);
                 if (uMode == 1 && safeDepth < 6.5) {
                     float cShimmer = causticPattern(vWorldPos.xz * 0.58 + N.xz * 0.42, uTime);
-                    vec2 coveUv = vec2((vWorldPos.x + 96.0) / 192.0, (vWorldPos.z + 80.0) / 136.0);
-                    float coveFade = smoothstep(0.0, 0.26, coveUv.x) * (1.0 - smoothstep(0.74, 1.0, coveUv.x))
-                                   * smoothstep(0.0, 0.26, coveUv.y) * (1.0 - smoothstep(0.74, 1.0, coveUv.y));
                     float distFade = 1.0 - smoothstep(50.0, 340.0, camDist);
-                    waterBody += vec3(0.08, 0.44, 0.44) * cShimmer * absorb * uCausticIntensity * 0.14 * coveFade * distFade * mix(0.04, 1.0, dayF * dayF);
+                    waterBody += vec3(0.08, 0.44, 0.44) * cShimmer * absorb * uCausticIntensity * 0.14 * distFade * mix(0.04, 1.0, dayF * dayF);
                 }
             }
 
