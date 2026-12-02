@@ -45,8 +45,8 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
         GLES30.glUniform2f(state.uLoc(waterProg, "uClipOrigin"), originX, originZ)
         GLES30.glUniform2f(
             state.uLoc(waterProg, "uFarFade"),
-            state.clipOuter * 0.55f,
-            state.clipOuter * 0.92f
+            state.clipOuter * 0.18f,
+            state.clipOuter * 0.99f
         )
 
         // Bind 5 Multi-Cascade JONSWAP 2D FFT textures

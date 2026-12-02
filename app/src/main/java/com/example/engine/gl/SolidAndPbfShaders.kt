@@ -330,7 +330,9 @@ internal object SolidAndPbfShaders {
                     );
                     float topFacing = clamp(N.y * 0.55 + 0.55, 0.15, 1.0);
                     float depthFade = exp(-subDepth * (0.28 / max(uWaterClarity, 0.22)));
-                    col += cRgb * sunLightCol * uCausticIntensity * depthFade * topFacing * cloudVis * mix(0.18, 1.0, sunShadowRaw) * 0.76;
+                    float caustDay = getDayFactor(sunDir);
+                    float caustVis = mix(0.04, 1.0, caustDay * caustDay) * (1.0 - smoothstep(30.0, 180.0, length(vWorldPos - uCamPos)));
+                    col += cRgb * sunLightCol * uCausticIntensity * depthFade * topFacing * cloudVis * mix(0.18, 1.0, sunShadowRaw) * 0.32 * caustVis;
                 }
 
                 // Underwater Beer-Lambert body tint (gentler when camera itself is submerged so underwater hulls & fish shine!)

@@ -570,7 +570,7 @@ internal object WaterShaders {
 
                 vec3 tirCol = mix(vec3(0.008, 0.14, 0.25), vec3(0.03, 0.38, 0.48), clamp(cosI * 1.3, 0.0, 1.0)) * mix(0.24, 1.0, dayF);
                 float underCaust = causticPattern(vWorldPos.xz * 0.65 + Ndown.xz * 0.8, uTime);
-                tirCol += vec3(0.10, 0.46, 0.50) * underCaust * 0.36 * mix(0.20, 1.0, dayF) * cloudVis;
+                tirCol += vec3(0.10, 0.46, 0.50) * underCaust * 0.14 * mix(0.04, 1.0, dayF * dayF) * cloudVis;
 
                 float ringBand = smoothstep(0.75, 0.94, sinT2) * (1.0 - smoothstep(0.94, 1.06, sinT2));
                 vec3 colUnder = mix(tirCol, refrSky, snellMask) + vec3(0.35, 0.84, 0.98) * ringBand * 0.34 * mix(0.28, 1.0, dayF);
@@ -713,7 +713,11 @@ internal object WaterShaders {
                 waterBody *= (0.68 + 0.44 * NdotL);
                 if (uMode == 1 && safeDepth < 6.5) {
                     float cShimmer = causticPattern(vWorldPos.xz * 0.58 + N.xz * 0.42, uTime);
-                    waterBody += vec3(0.08, 0.44, 0.44) * cShimmer * absorb * uCausticIntensity * 0.36;
+                    vec2 coveUv = vec2((vWorldPos.x + 96.0) / 192.0, (vWorldPos.z + 80.0) / 136.0);
+                    float coveFade = smoothstep(0.0, 0.26, coveUv.x) * (1.0 - smoothstep(0.74, 1.0, coveUv.x))
+                                   * smoothstep(0.0, 0.26, coveUv.y) * (1.0 - smoothstep(0.74, 1.0, coveUv.y));
+                    float distFade = 1.0 - smoothstep(50.0, 340.0, camDist);
+                    waterBody += vec3(0.08, 0.44, 0.44) * cShimmer * absorb * uCausticIntensity * 0.14 * coveFade * distFade * mix(0.04, 1.0, dayF * dayF);
                 }
             }
 
@@ -870,7 +874,7 @@ internal object WaterShaders {
             float fogRate = mix(0.0040, 0.0058, clamp(uAtmosphereHaze, 0.0, 1.0)) * (1.0 + uStormFactor * 0.22);
             float distFog = 1.0 - exp(-pow(fogDist * fogRate, 1.80));
             float horizonLock = smoothstep(260.0 + altFogLift, 560.0 + altFogLift * 1.5, camDist);
-            float rimLock = 1.0 - smoothstep(0.0, 0.72, vFarFade);
+            float rimLock = pow(clamp(1.0 - smoothstep(0.02, 0.62, vFarFade), 0.0, 1.0), 1.35);
             float fogAmt = clamp(max(distFog, max(horizonLock, rimLock)), 0.0, 1.0);
             vec3 horizonSky = computeAtmosphereSky(horizDir, sunDir, uStormFactor, uAtmosphereHaze, uTime, false);
             color = mix(color, horizonSky, fogAmt);

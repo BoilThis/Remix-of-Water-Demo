@@ -178,14 +178,14 @@ internal object CommonShadowShaders {
                 }
             }
             float border = sqrt(d2) - sqrt(d1);
-            return pow(clamp(1.0 - border * 1.45, 0.0001, 1.0), 4.2);
+            return pow(clamp(1.0 - border * 1.15, 0.0001, 1.0), 2.15);
         }
 
         float causticPattern(vec2 uv, float t) {
             float c1 = voronoiCausticLayer(uv * 0.82 + vec2(t * 0.14, t * 0.09), t * 1.05);
             mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
             float c2 = voronoiCausticLayer((rot * uv) * 1.18 - vec2(t * 0.11, -t * 0.13), t * 1.28 + 1.7);
-            return clamp(c1 * 0.72 + c2 * 0.58 + c1 * c2 * 0.55, 0.0, 1.65);
+            return clamp((c1 * 0.55 + c2 * 0.40 + c1 * c2 * 0.28) * 0.72, 0.0, 1.0);
         }
 
         // Exact seabed bathymetry matching Kotlin WaterSurfaceField.getSeabedHeight 1:1.
@@ -266,8 +266,8 @@ internal object CommonShadowShaders {
                 vec2 uv = vec2((xz.x + 96.0) / 192.0, (xz.y + 80.0) / 136.0);
                 if (uv.x > 0.005 && uv.x < 0.995 && uv.y > 0.005 && uv.y < 0.995) {
                     vec3 lut = textureLod(uBathyTex, uv, 0.0).rgb;
-                    float edge = smoothstep(0.005, 0.045, uv.x) * (1.0 - smoothstep(0.955, 0.995, uv.x))
-                               * smoothstep(0.005, 0.045, uv.y) * (1.0 - smoothstep(0.955, 0.995, uv.y));
+                    float edge = smoothstep(0.0, 0.22, uv.x) * (1.0 - smoothstep(0.78, 1.0, uv.x))
+                               * smoothstep(0.0, 0.22, uv.y) * (1.0 - smoothstep(0.78, 1.0, uv.y));
                     if (edge > 0.999) return lut;
                     vec2 shelfD = vec2(xz.x / 76.0, (xz.y + 24.0) / 54.0);
                     float outerH = -9.6 + 8.0 * exp(-dot(shelfD, shelfD))
