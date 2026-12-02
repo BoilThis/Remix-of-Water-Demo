@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.tideforge.emitkt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 35
-    versionName = "35.0"
+    versionCode = 41
+    versionName = "41.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
