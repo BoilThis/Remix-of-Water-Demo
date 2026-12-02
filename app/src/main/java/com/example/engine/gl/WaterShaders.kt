@@ -107,10 +107,10 @@ internal object WaterShaders {
             // Physical 3D hull-slicing wake displacement (bow pressure mound, hull displacement trough & spreading Kelvin waves!)
             if (uUseWorldFields == 1) {
                 vec2 wakeUv = (pos.xz - uWakeOrigin) / max(uWakeWorldSize, 1.0);
-                if (wakeUv.x > 0.015 && wakeUv.x < 0.985 && wakeUv.y > 0.015 && wakeUv.y < 0.985) {
-                    float edgeX = smoothstep(0.015, 0.08, wakeUv.x) * (1.0 - smoothstep(0.92, 0.985, wakeUv.x));
-                    float edgeY = smoothstep(0.015, 0.08, wakeUv.y) * (1.0 - smoothstep(0.92, 0.985, wakeUv.y));
-                    float wakeH = (textureLod(uWakeTex, wakeUv, 0.0).r - 0.5) * 2.0;
+                float edgeX = smoothstep(0.0, 0.22, wakeUv.x) * (1.0 - smoothstep(0.78, 1.0, wakeUv.x));
+                float edgeY = smoothstep(0.0, 0.22, wakeUv.y) * (1.0 - smoothstep(0.78, 1.0, wakeUv.y));
+                if (edgeX * edgeY > 0.001) {
+                    float wakeH = (textureLod(uWakeTex, clamp(wakeUv, 0.002, 0.998), 0.0).r - 0.5) * 2.0;
                     pos.y += wakeH * edgeX * edgeY * shoalAtten * farFade;
                 }
             }
@@ -416,9 +416,9 @@ internal object WaterShaders {
             float kelvinCrestFoam = 0.0;
             if (uUseWorldFields == 1) {
                 vec2 wakeUv = (vWorldPos.xz - uWakeOrigin) / max(uWakeWorldSize, 1.0);
-                if (wakeUv.x > 0.02 && wakeUv.x < 0.98 && wakeUv.y > 0.02 && wakeUv.y < 0.98) {
-                    float wakeEdge = smoothstep(0.02, 0.10, wakeUv.x) * (1.0 - smoothstep(0.90, 0.98, wakeUv.x))
-                                   * smoothstep(0.02, 0.10, wakeUv.y) * (1.0 - smoothstep(0.90, 0.98, wakeUv.y));
+                float wakeEdge = smoothstep(0.0, 0.22, wakeUv.x) * (1.0 - smoothstep(0.78, 1.0, wakeUv.x))
+                               * smoothstep(0.0, 0.22, wakeUv.y) * (1.0 - smoothstep(0.78, 1.0, wakeUv.y));
+                if (wakeEdge > 0.001) {
                     float texel = max(uWakeInvRes, 1.0 / 256.0);
                     float hC  = (texture(uWakeTex, wakeUv).r - 0.5) * 2.0;
                     float hXp = (texture(uWakeTex, wakeUv + vec2(texel, 0.0)).r - 0.5) * 2.0;
@@ -771,8 +771,8 @@ internal object WaterShaders {
                 float worldFoam = 0.0;
                 float foamEdge = 0.0;
                 if (foamUv.x > 0.0 && foamUv.x < 1.0 && foamUv.y > 0.0 && foamUv.y < 1.0) {
-                    foamEdge = smoothstep(0.0, 0.12, foamUv.x) * (1.0 - smoothstep(0.88, 1.0, foamUv.x))
-                             * smoothstep(0.0, 0.12, foamUv.y) * (1.0 - smoothstep(0.88, 1.0, foamUv.y));
+                    foamEdge = smoothstep(0.0, 0.22, foamUv.x) * (1.0 - smoothstep(0.78, 1.0, foamUv.x))
+                             * smoothstep(0.0, 0.22, foamUv.y) * (1.0 - smoothstep(0.78, 1.0, foamUv.y));
                     worldFoam = texture(uFoamTex, foamUv).r * foamEdge;
                 }
                 float worldBreakup = clamp(seaDisperse * 0.42, 0.0, 0.65);

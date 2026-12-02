@@ -262,27 +262,24 @@ internal object CommonShadowShaders {
             if (mode == 0) {
                 return vec3(-14.5 + 1.4 * sin(xz.x * 0.08) * cos(xz.y * 0.07), 0.0, 0.0);
             }
-            if (uHasBathyTex == 1) {
+            // One floor everywhere. The baked map is only a slope hint near the beach.
+            // A second formula outside that map was drawing a rectangle in the water.
+            float r = length(xz - vec2(0.0, -16.0));
+            float farW = smoothstep(145.0, 190.0, r);
+            vec2 shelfD = vec2(xz.x / 76.0, (xz.y + 24.0) / 54.0);
+            float hFar = -9.6 + 8.0 * exp(-dot(shelfD, shelfD))
+                + 0.20 * sin(xz.x * 0.14 + 0.6) * cos(xz.y * 0.16 - 0.4);
+            float h = (farW > 0.999) ? hFar : mix(getSeabedHeight(xz, mode), hFar, farW);
+            vec2 slope = vec2(0.0);
+            if (h > -4.2 && uHasBathyTex == 1) {
                 vec2 uv = vec2((xz.x + 96.0) / 192.0, (xz.y + 80.0) / 136.0);
-                if (uv.x > 0.005 && uv.x < 0.995 && uv.y > 0.005 && uv.y < 0.995) {
-                    vec3 lut = textureLod(uBathyTex, uv, 0.0).rgb;
-                    float edge = smoothstep(0.0, 0.22, uv.x) * (1.0 - smoothstep(0.78, 1.0, uv.x))
-                               * smoothstep(0.0, 0.22, uv.y) * (1.0 - smoothstep(0.78, 1.0, uv.y));
-                    if (edge > 0.999) return lut;
-                    vec2 shelfD = vec2(xz.x / 76.0, (xz.y + 24.0) / 54.0);
-                    float outerH = -9.6 + 8.0 * exp(-dot(shelfD, shelfD))
-                        + 0.20 * sin(xz.x * 0.14 + 0.6) * cos(xz.y * 0.16 - 0.4);
-                    return mix(vec3(outerH, 0.0, 0.0), lut, edge);
+                float w = smoothstep(0.06, 0.22, uv.x) * (1.0 - smoothstep(0.78, 0.94, uv.x))
+                        * smoothstep(0.06, 0.22, uv.y) * (1.0 - smoothstep(0.78, 0.94, uv.y));
+                if (uv.x > 0.02 && uv.x < 0.98 && uv.y > 0.02 && uv.y < 0.98 && w > 0.001) {
+                    slope = textureLod(uBathyTex, uv, 0.0).gb * w;
                 }
-                vec2 shelfD = vec2(xz.x / 76.0, (xz.y + 24.0) / 54.0);
-                float outerH = -9.6 + 8.0 * exp(-dot(shelfD, shelfD))
-                    + 0.20 * sin(xz.x * 0.14 + 0.6) * cos(xz.y * 0.16 - 0.4);
-                return vec3(outerH, 0.0, 0.0);
             }
-            float h = getSeabedHeight(xz, mode);
-            float hx = getSeabedHeight(xz + vec2(0.4, 0.0), mode) - h;
-            float hz = getSeabedHeight(xz + vec2(0.0, 0.4), mode) - h;
-            return vec3(h, hx * 2.5, hz * 2.5);
+            return vec3(h, slope);
         }
     """
 }
