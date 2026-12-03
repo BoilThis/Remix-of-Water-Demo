@@ -22,6 +22,7 @@ class WorldFoamField(
     private val current = FloatArray(cellCount)
     private val next = FloatArray(cellCount)
     val upload = ByteBuffer.allocateDirect(cellCount * 4).order(ByteOrder.nativeOrder())
+    private val uploadBytes = ByteArray(cellCount * 4)
 
     var originX = 0f
         private set
@@ -29,14 +30,22 @@ class WorldFoamField(
         private set
     private var hasOrigin = false
     private var phaseTime = 0f
+    @Volatile
+    var uploadDirty: Boolean = true
+        private set
 
     val texel: Float get() = worldSize / resolution
+
+    fun markUploaded() {
+        uploadDirty = false
+    }
 
     fun clear() {
         current.fill(0f)
         next.fill(0f)
         hasOrigin = false
         packUpload()
+        uploadDirty = true
     }
 
     fun seed(x: Float, z: Float, amount: Float) {
@@ -44,6 +53,7 @@ class WorldFoamField(
         val iz = (((z - originZ) / worldSize) * resolution).toInt()
         if (ix !in 0 until resolution || iz !in 0 until resolution) return
         current[iz * resolution + ix] = amount.coerceIn(0f, 1f)
+        uploadDirty = true
     }
 
     /**
@@ -95,8 +105,9 @@ class WorldFoamField(
         sampleCrest: (Float, Float) -> Float
     ) {
         val safeDt = dt.coerceIn(0f, 0.05f)
+        recenter(camX, camZ, packNow = safeDt <= 0f)
+        if (safeDt <= 0f) return
         phaseTime += safeDt
-        recenter(camX, camZ)
 
         // Sea-state turbulence driven by wind speed, wave height, and choppiness:
         // calm water stays crisp & narrow; wind and swells widen, shear downwind, and dissolve foam faster
@@ -154,21 +165,26 @@ class WorldFoamField(
         }
         next.copyInto(current)
         packUpload()
+        uploadDirty = true
     }
 
-    fun recenter(camX: Float, camZ: Float) {
+    fun recenter(camX: Float, camZ: Float, packNow: Boolean = true): Boolean {
         val targetX = floor(camX / texel) * texel - worldSize * 0.5f
         val targetZ = floor(camZ / texel) * texel - worldSize * 0.5f
         if (!hasOrigin) {
             originX = targetX
             originZ = targetZ
             hasOrigin = true
-            return
+            if (packNow) {
+                packUpload()
+                uploadDirty = true
+            }
+            return true
         }
         // New cell ix covers worldX = targetX + (ix + 0.5)*texel = originX + (ix + shiftCellsX + 0.5)*texel
         val shiftCellsX = ((targetX - originX) / texel).roundToInt()
         val shiftCellsZ = ((targetZ - originZ) / texel).roundToInt()
-        if (shiftCellsX == 0 && shiftCellsZ == 0) return
+        if (shiftCellsX == 0 && shiftCellsZ == 0) return false
         next.fill(0f)
         for (iz in 0 until resolution) {
             val srcZ = iz + shiftCellsZ
@@ -184,6 +200,11 @@ class WorldFoamField(
         next.copyInto(current)
         originX = targetX
         originZ = targetZ
+        if (packNow) {
+            packUpload()
+            uploadDirty = true
+        }
+        return true
     }
 
     private fun bilerp(src: FloatArray, x: Float, z: Float): Float {
@@ -202,14 +223,19 @@ class WorldFoamField(
     }
 
     private fun packUpload() {
-        upload.clear()
+        val bytes = uploadBytes
+        val cur = current
+        val fullAlpha = 255.toByte()
         for (i in 0 until cellCount) {
-            val v = (current[i].coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
-            upload.put(v.toByte())
-            upload.put(v.toByte())
-            upload.put(v.toByte())
-            upload.put(255.toByte())
+            val v = (cur[i].coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
+            val o = i * 4
+            bytes[o] = v
+            bytes[o + 1] = v
+            bytes[o + 2] = v
+            bytes[o + 3] = fullAlpha
         }
+        upload.clear()
+        upload.put(bytes)
         upload.position(0)
     }
 }

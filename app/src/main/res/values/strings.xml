@@ -25,6 +25,9 @@
     <string name="tab_waves">Physics</string>
     <string name="tab_optics">Optics</string>
     <string name="tab_props">Objects</string>
+    <string name="optics_tab_sky">Sky</string>
+    <string name="optics_tab_clouds">Clouds</string>
+    <string name="optics_tab_water">Water</string>
 
     <!-- Actions & Accessibility -->
     <string name="action_controls">Controls</string>
@@ -45,6 +48,7 @@
     <string name="action_toggle_paddle">Wave Paddle</string>
     <string name="action_anchor_drop">Drop Anchor</string>
     <string name="action_anchor_weigh">Weigh Anchor</string>
+    <string name="action_follow_boat">Follow</string>
 
     <!-- Parameter Labels -->
     <string name="label_wind_speed">Wind Speed</string>
@@ -104,12 +108,11 @@
     <!-- Sky Free-Flight Camera -->
     <string name="sky_fly_cruise">CRUISE</string>
     <string name="sky_fly_fast">FAST</string>
-    <string name="sky_fly_up">UP</string>
-    <string name="sky_fly_down">DN</string>
     <string name="sky_fly_alt_fmt">ALT %1$dm</string>
 
     <!-- Hint & Status -->
     <string name="hint_orbit">Drag to orbit • Pinch to zoom • Double-tap to reset</string>
+    <string name="hint_boat_chase">Boat Chase • Drag to orbit around vessel • Pinch to zoom</string>
     <string name="hint_captain">Captain’s helm • Drag to look around • Steer with thumbstick</string>
     <string name="hint_sky_fly">Drag to look &amp; steer • Push stick to fly where you look</string>
     <string name="hint_split">Waterline split view • Drag to look around the meniscus</string>
@@ -118,7 +121,7 @@
     <string name="hint_stir_tank">Drag inside tank to stir fluid particles</string>
     <string name="cd_toggle_sheet">Toggle simulation controls sheet</string>
     <string name="cd_touch_mode">Switch between orbit camera and water stir mode</string>
-    <string name="cd_camera_view_mode">Cycle Orbit, Captain Helm, Sky Fly, Split Waterline, and Underwater Dive camera views</string>
+    <string name="cd_camera_view_mode">Cycle Orbit, Boat Chase, Captain Helm, Sky Fly, Split Waterline, and Underwater Dive camera views</string>
     <string name="cd_drop_object">Drop floating buoyant object</string>
     <string name="cd_toggle_rain">Toggle rain ripples and spray</string>
     <string name="cd_toggle_pause">Pause or resume simulation</string>
@@ -126,10 +129,18 @@
     <string name="cd_toggle_boat">Toggle boat wake autopilot</string>
     <string name="cd_boat_thumbstick">Boat steering and throttle thumbstick</string>
     <string name="cd_sky_flight_stick">Fly where you look speed and strafe stick</string>
-    <string name="cd_sky_fly_up">Ascend sky camera altitude</string>
-    <string name="cd_sky_fly_down">Descend sky camera altitude</string>
     <string name="cd_sky_fly_boost">Toggle sky camera cruise or fast speed</string>
     <string name="cd_toggle_anchor">Drop or weigh boat anchor</string>
     <string name="cd_follow_boat">Toggle camera following the boat</string>
     <string name="cd_switch_vessel">Switch active vessel</string>
+
+    <!-- Version & Release Notes -->
+    <string name="release_notes_title">Release Notes</string>
+    <string name="release_notes_card_title">What’s New • v%1$s (Build %2$d)</string>
+    <string name="release_notes_card_subtitle">Tap to view release notes &amp; build info</string>
+    <string name="release_notes_version_pill">v%1$s (%2$d)</string>
+    <string name="release_notes_current_header">Latest Build • v%1$s (%2$d)</string>
+    <string name="release_notes_package_fmt">Package: %1$s</string>
+    <string name="action_close">Close</string>
+    <string name="cd_close_release_notes">Close release notes</string>
 </resources>

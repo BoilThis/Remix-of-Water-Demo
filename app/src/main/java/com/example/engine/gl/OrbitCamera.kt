@@ -29,7 +29,7 @@ class OrbitCamera {
         const val SKY_MIN_WATER_CLEARANCE = 1.0f
         const val SKY_MIN_TERRAIN_CLEARANCE = 1.2f
         const val SKY_MAX_ALTITUDE = 160.0f
-        const val SKY_WORLD_BOUND = 260.0f
+        const val SKY_WORLD_BOUND = 4000.0f
         const val SKY_CRUISE_SPEED = 18.0f
         const val SKY_FAST_SPEED = 42.0f
     }
@@ -71,6 +71,25 @@ class OrbitCamera {
     private var fpvHoldTimer = 0f
     private val fpvFwdWorld = FloatArray(3)
     private val fpvUpWorld = FloatArray(3)
+
+    // Dynamic Stern Boat-Chase Camera state (critically damped stern follow + free orbit inspection)
+    var chaseOrbitYawDeg = 0f
+        private set
+    var chaseOrbitPitchDeg = 0f
+        private set
+    var chaseDistScale = 1.0f
+        private set
+    private var chaseTargetOrbitYawDeg = 0f
+    private var chaseTargetOrbitPitchDeg = 0f
+    private var chaseTargetDistScale = 1.0f
+    private var chaseHoldTimer = 0f
+    private var chaseSmoothedYawRad = 0f
+    private var chaseSmoothedPosX = 0f
+    private var chaseSmoothedPosY = 0.4f
+    private var chaseSmoothedPosZ = 0f
+    private var chaseSmoothedDist = 15.0f
+    private var chaseInitialized = false
+    val chaseLookTarget = FloatArray(3)
 
     // Sky Free-Flight Camera state (damped 6-DOF aerial exploration)
     val skyPos = floatArrayOf(0f, 18f, 24f)
@@ -142,13 +161,20 @@ class OrbitCamera {
         fpvHoldTimer = 0f
     }
 
-    fun applyViewMode(camMode: CameraViewMode, simMode: SimulationMode, immediate: Boolean = false) {
+    fun applyViewMode(
+        camMode: CameraViewMode,
+        simMode: SimulationMode,
+        immediate: Boolean = false,
+        preserveFromChase: Boolean = false
+    ) {
+        val prevMode = viewMode
         viewMode = if (simMode == SimulationMode.PARTICLE_TANK) CameraViewMode.ORBIT else camMode
         val desiredNear = if (viewMode == CameraViewMode.CAPTAIN_FPV) FPV_NEAR_PLANE else DEFAULT_NEAR_PLANE
         val desiredFar = if (viewMode == CameraViewMode.SKY_FLY) SKY_FAR_PLANE else FAR_PLANE
         val desiredFov = when (viewMode) {
             CameraViewMode.CAPTAIN_FPV -> 56f
             CameraViewMode.SKY_FLY -> 54f
+            CameraViewMode.BOAT_CHASE -> 50f
             else -> 48f
         }
         if (desiredNear != nearPlane || desiredFar != farPlane || desiredFov != fovDeg) {
@@ -158,7 +184,40 @@ class OrbitCamera {
             updateProjectionMatrix()
         }
         when (viewMode) {
-            CameraViewMode.ORBIT -> frameForMode(simMode, immediate)
+            CameraViewMode.ORBIT -> {
+                if (preserveFromChase && prevMode == CameraViewMode.BOAT_CHASE && chaseInitialized) {
+                    // Zero-snap release from Boat Chase into Orbit at the exact current vantage point
+                    val dx = camPos[0] - chaseLookTarget[0]
+                    val dy = camPos[1] - chaseLookTarget[1]
+                    val dz = camPos[2] - chaseLookTarget[2]
+                    val horiz = sqrt(dx * dx + dz * dz).coerceAtLeast(0.01f)
+                    val dist = sqrt(dx * dx + dy * dy + dz * dz).coerceIn(6.5f, 155f)
+                    yawDeg = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                    pitchDeg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), horiz.toDouble())).toFloat().coerceIn(-28f, 80f)
+                    distance = dist
+                    targetYawDeg = yawDeg
+                    targetPitchDeg = pitchDeg
+                    targetDistance = dist
+                    targetX = chaseLookTarget[0]
+                    targetY = chaseLookTarget[1]
+                    targetZ = chaseLookTarget[2]
+                    desiredTargetX = targetX
+                    desiredTargetY = targetY
+                    desiredTargetZ = targetZ
+                } else {
+                    frameForMode(simMode, immediate)
+                }
+            }
+            CameraViewMode.BOAT_CHASE -> {
+                chaseOrbitYawDeg = 0f
+                chaseOrbitPitchDeg = 0f
+                chaseTargetOrbitYawDeg = 0f
+                chaseTargetOrbitPitchDeg = 0f
+                chaseDistScale = 1.0f
+                chaseTargetDistScale = 1.0f
+                chaseHoldTimer = 0f
+                chaseInitialized = false
+            }
             CameraViewMode.CAPTAIN_FPV -> resetFpvLook(fpvDefaultPitchDeg)
             CameraViewMode.SKY_FLY -> initSkyFlyFromCurrentView(simMode)
             CameraViewMode.WATERLINE_SPLIT -> {
@@ -268,6 +327,12 @@ class OrbitCamera {
             skyTargetPitchDeg = (skyTargetPitchDeg + deltaYNorm * 105f).coerceIn(-85f, 85f)
             return
         }
+        if (viewMode == CameraViewMode.BOAT_CHASE) {
+            chaseTargetOrbitYawDeg = (chaseTargetOrbitYawDeg - deltaXNorm * 165f).coerceIn(-175f, 175f)
+            chaseTargetOrbitPitchDeg = (chaseTargetOrbitPitchDeg + deltaYNorm * 95f).coerceIn(-10f, 52f)
+            chaseHoldTimer = 2.2f
+            return
+        }
         targetYawDeg -= deltaXNorm * 165f
         val minPitch = if (mode == SimulationMode.PARTICLE_TANK) 5f else -28f
         targetPitchDeg = (targetPitchDeg + deltaYNorm * 110f).coerceIn(minPitch, 80f)
@@ -282,6 +347,10 @@ class OrbitCamera {
             skyPos[2] = (skyPos[2] + skyLookForward[2] * dolly).coerceIn(-SKY_WORLD_BOUND, SKY_WORLD_BOUND)
             return
         }
+        if (viewMode == CameraViewMode.BOAT_CHASE) {
+            chaseTargetDistScale = (chaseTargetDistScale / scaleFactor.coerceIn(0.65f, 1.55f)).coerceIn(0.55f, 2.40f)
+            return
+        }
         val minDist = if (mode == SimulationMode.PARTICLE_TANK) 5.2f else 6.5f
         val maxDist = if (mode == SimulationMode.PARTICLE_TANK) 19.0f else 155.0f
         targetDistance = (targetDistance / scaleFactor.coerceIn(0.6f, 1.6f)).coerceIn(minDist, maxDist)
@@ -291,6 +360,8 @@ class OrbitCamera {
     fun frameForVessel(preferredDist: Float) {
         if (viewMode == CameraViewMode.ORBIT) {
             targetDistance = preferredDist.coerceIn(12.5f, 95.0f)
+        } else if (viewMode == CameraViewMode.BOAT_CHASE) {
+            chaseTargetDistScale = 1.0f
         }
     }
 
@@ -329,6 +400,10 @@ class OrbitCamera {
         surface: WaterSurfaceField,
         primaryBoat: BuoyantBody? = null
     ) {
+        if (viewMode == CameraViewMode.BOAT_CHASE && params.mode != SimulationMode.PARTICLE_TANK && primaryBoat != null) {
+            updateBoatChase(dt, simTime, params, surface, primaryBoat)
+            return
+        }
         if (viewMode == CameraViewMode.CAPTAIN_FPV && params.mode != SimulationMode.PARTICLE_TANK && primaryBoat != null) {
             updateCaptainFpv(dt, simTime, params, surface, primaryBoat)
             return
@@ -365,7 +440,7 @@ class OrbitCamera {
             val rawY = when (viewMode) {
                 CameraViewMode.WATERLINE_SPLIT -> sample.height + 0.04f + sin(pitchRad) * 2.2f
                 CameraViewMode.UNDERWATER -> (sample.height - 2.35f).coerceAtMost(-1.45f)
-                CameraViewMode.ORBIT, CameraViewMode.CAPTAIN_FPV, CameraViewMode.SKY_FLY -> targetY + distance * sin(pitchRad)
+                CameraViewMode.ORBIT, CameraViewMode.BOAT_CHASE, CameraViewMode.CAPTAIN_FPV, CameraViewMode.SKY_FLY -> targetY + distance * sin(pitchRad)
             }
             val minSafeY = sample.seabedHeight + 0.72f
             camPos[1] = rawY.coerceAtLeast(minSafeY)
@@ -410,6 +485,135 @@ class OrbitCamera {
             reflViewMatrix, 0,
             reflCamPos[0], reflCamPos[1], reflCamPos[2],
             targetX, -lookTargetY, targetZ,
+            0f, 1f, 0f
+        )
+        Matrix.multiplyMM(reflViewProjMatrix, 0, projMatrix, 0, reflViewMatrix, 0)
+        Matrix.invertM(reflInvViewProjMatrix, 0, reflViewProjMatrix, 0)
+    }
+
+    /**
+     * Pure-kinematics dynamic stern boat-chase update (testable on JVM without GL Matrix mocks).
+     * Smoothly tracks vessel world position and stern heading with speed-adaptive damping,
+     * scales framing proportionally to vessel hull dimensions, preserves free-orbit inspection
+     * angles for 2.2s after touch release before gently recentering, and clamps above waves/seabed.
+     */
+    internal fun stepBoatChaseKinematics(
+        dt: Float,
+        simTime: Float,
+        params: SimulationParams,
+        surface: WaterSurfaceField,
+        boat: BuoyantBody
+    ) {
+        viewMode = CameraViewMode.BOAT_CHASE
+        val safeDt = dt.coerceIn(0f, 0.06f)
+        val spec = BoatHullProfile.specFor(boat.vesselType)
+        val baseDist = (spec.cameraFollowDistance * 0.82f).coerceIn(11.5f, 62.0f)
+        val basePitchDeg = (15.0f + (spec.halfLength * 0.34f).coerceAtMost(7.5f))
+        val lookAhead = (spec.halfLength * 0.55f).coerceIn(1.5f, 10.5f)
+        val pivotY = boat.y + spec.cameraFollowPivotY
+
+        if (!chaseInitialized) {
+            chaseSmoothedPosX = boat.x
+            chaseSmoothedPosY = pivotY
+            chaseSmoothedPosZ = boat.z
+            chaseSmoothedYawRad = boat.yaw
+            chaseSmoothedDist = baseDist * chaseTargetDistScale
+            chaseInitialized = true
+        }
+
+        // Critically damped position tracking (tau ~ 0.14s) keeps hull heave/pitch visually readable
+        val posLerp = (1f - exp((-safeDt / 0.14f).toDouble()).toFloat()).coerceIn(0.04f, 1f)
+        chaseSmoothedPosX += (boat.x - chaseSmoothedPosX) * posLerp
+        chaseSmoothedPosY += (pivotY - chaseSmoothedPosY) * posLerp
+        chaseSmoothedPosZ += (boat.z - chaseSmoothedPosZ) * posLerp
+
+        // Speed-adaptive shortest-angle heading spring: agile underway (~0.42s), calm at anchor (~1.1s)
+        val horizSpeed = sqrt(boat.vx * boat.vx + boat.vz * boat.vz)
+        val speedNorm = (horizSpeed / 3.5f).coerceIn(0f, 1f)
+        val yawTau = 1.10f - speedNorm * 0.68f
+        val yawLerp = (1f - exp((-safeDt / yawTau).toDouble()).toFloat()).coerceIn(0.02f, 1f)
+        var dYaw = boat.yaw - chaseSmoothedYawRad
+        val twoPi = (Math.PI * 2.0).toFloat()
+        val pi = Math.PI.toFloat()
+        while (dYaw > pi) dYaw -= twoPi
+        while (dYaw < -pi) dYaw += twoPi
+        chaseSmoothedYawRad += dYaw * yawLerp
+
+        // Hold custom free-orbit viewing angle for 2.2s after touch drag, then softly glide back behind stern
+        if (chaseHoldTimer > 0f) {
+            chaseHoldTimer = (chaseHoldTimer - safeDt).coerceAtLeast(0f)
+        } else {
+            val recenter = exp((-safeDt * 1.45f).toDouble()).toFloat()
+            chaseTargetOrbitYawDeg *= recenter
+            chaseTargetOrbitPitchDeg *= recenter
+        }
+
+        val orbitLerp = (1f - exp((-safeDt * 10.0f).toDouble()).toFloat()).coerceIn(0.06f, 1f)
+        chaseOrbitYawDeg += (chaseTargetOrbitYawDeg - chaseOrbitYawDeg) * orbitLerp
+        chaseOrbitPitchDeg += (chaseTargetOrbitPitchDeg - chaseOrbitPitchDeg) * orbitLerp
+        chaseDistScale += (chaseTargetDistScale - chaseDistScale) * orbitLerp
+
+        val desiredDist = (baseDist * chaseDistScale).coerceIn(7.0f, 135.0f)
+        val distLerp = (1f - exp((-safeDt * 5.2f).toDouble()).toFloat()).coerceIn(0.04f, 1f)
+        chaseSmoothedDist += (desiredDist - chaseSmoothedDist) * distLerp
+
+        // Stern is directly opposite forward (sin(yaw), cos(yaw)) -> camera placed at (-sin(camYaw), -cos(camYaw))
+        val totalYawRad = chaseSmoothedYawRad + Math.toRadians(chaseOrbitYawDeg.toDouble()).toFloat()
+        val totalPitchRad = Math.toRadians((basePitchDeg + chaseOrbitPitchDeg).coerceIn(5f, 68f).toDouble()).toFloat()
+        val cosP = cos(totalPitchRad)
+        val sinP = sin(totalPitchRad)
+
+        val fwdX = sin(chaseSmoothedYawRad)
+        val fwdZ = cos(chaseSmoothedYawRad)
+        chaseLookTarget[0] = chaseSmoothedPosX + fwdX * lookAhead
+        chaseLookTarget[1] = chaseSmoothedPosY
+        chaseLookTarget[2] = chaseSmoothedPosZ + fwdZ * lookAhead
+
+        camPos[0] = chaseSmoothedPosX - sin(totalYawRad) * cosP * chaseSmoothedDist
+        camPos[2] = chaseSmoothedPosZ - cos(totalYawRad) * cosP * chaseSmoothedDist
+        val rawCamY = chaseSmoothedPosY + sinP * chaseSmoothedDist
+
+        val sample = surface.sampleWater(camPos[0], camPos[2], simTime, params)
+        localWaterY = sample.height
+        val minSafeY = kotlin.math.max(sample.seabedHeight + 0.85f, sample.height + 0.65f)
+        camPos[1] = rawCamY.coerceAtLeast(minSafeY)
+        cameraAltitudeMeters = (camPos[1] - sample.height).coerceAtLeast(0f)
+
+        if (lensWetness > 0f) {
+            lensWetness = (lensWetness - safeDt * 0.34f).coerceAtLeast(0f)
+        }
+        wasUnderwater = false
+        isUnderwater = false
+    }
+
+    private fun updateBoatChase(
+        dt: Float,
+        simTime: Float,
+        params: SimulationParams,
+        surface: WaterSurfaceField,
+        boat: BuoyantBody
+    ) {
+        stepBoatChaseKinematics(dt, simTime, params, surface, boat)
+
+        Matrix.setLookAtM(
+            viewMatrix, 0,
+            camPos[0], camPos[1], camPos[2],
+            chaseLookTarget[0], chaseLookTarget[1], chaseLookTarget[2],
+            0f, 1f, 0f
+        )
+        Matrix.multiplyMM(viewProjMatrix, 0, projMatrix, 0, viewMatrix, 0)
+        Matrix.invertM(invViewProjMatrix, 0, viewProjMatrix, 0)
+
+        camRight[0] = viewMatrix[0]; camRight[1] = viewMatrix[4]; camRight[2] = viewMatrix[8]
+        camUp[0] = viewMatrix[1]; camUp[1] = viewMatrix[5]; camUp[2] = viewMatrix[9]
+
+        reflCamPos[0] = camPos[0]
+        reflCamPos[1] = -camPos[1]
+        reflCamPos[2] = camPos[2]
+        Matrix.setLookAtM(
+            reflViewMatrix, 0,
+            reflCamPos[0], reflCamPos[1], reflCamPos[2],
+            chaseLookTarget[0], -chaseLookTarget[1], chaseLookTarget[2],
             0f, 1f, 0f
         )
         Matrix.multiplyMM(reflViewProjMatrix, 0, projMatrix, 0, reflViewMatrix, 0)

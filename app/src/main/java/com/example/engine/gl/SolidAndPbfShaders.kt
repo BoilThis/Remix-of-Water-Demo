@@ -64,6 +64,7 @@ internal object SolidAndPbfShaders {
         uniform vec2 uWindDir;
         uniform float uWindSpeed;
         uniform sampler2D uSwashTex;
+        uniform sampler2D uSwashFlowTex;
         uniform int uHasCoastalSwash;
         uniform sampler2D uDispTex0;
 
@@ -72,13 +73,30 @@ internal object SolidAndPbfShaders {
         $GLSL_NOISE_COMMON
         $GLSL_SKY_COMMON
 
-        vec4 sampleShoreSwash(vec2 xz) {
+        vec4 sampleShoreSwash(vec2 xz, float worldY) {
             if (uHasCoastalSwash != 1) return vec4(0.0);
             vec2 uv = vec2((xz.x + 96.0) / 192.0, (xz.y + 80.0) / 136.0);
-            if (uv.x < 0.02 || uv.x > 0.98 || uv.y < 0.02 || uv.y > 0.98) return vec4(0.0);
+            if (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99) return vec4(0.0);
+            float edge = smoothstep(0.01, 0.06, uv.x) * (1.0 - smoothstep(0.94, 0.99, uv.x))
+                       * smoothstep(0.01, 0.06, uv.y) * (1.0 - smoothstep(0.94, 0.99, uv.y));
+            vec4 raw = texture(uSwashTex, uv);
+            float sweEta = mix(-0.60, 1.80, clamp(raw.r, 0.0, 1.0));
+            float poreEta = mix(-0.60, 1.80, clamp(raw.b, 0.0, 1.0));
+            float filmEta = mix(-0.60, 1.80, clamp(raw.a, 0.0, 1.0));
+            float depth = max(0.0, sweEta - worldY) * edge;
+            float poreSat = pow(1.0 + pow(max(0.0, worldY - poreEta) / 0.110, 2.55), -0.6078) * edge;
+            float filmSat = pow(1.0 + pow(max(0.0, worldY - filmEta) / 0.024, 2.65), -0.6226) * edge;
+            return vec4(depth, raw.g * edge, poreSat, filmSat);
+        }
+
+        vec4 sampleShoreFlow(vec2 xz) {
+            if (uHasCoastalSwash != 1) return vec4(0.5, 0.5, 0.0, 0.0);
+            vec2 uv = vec2((xz.x + 96.0) / 192.0, (xz.y + 80.0) / 136.0);
+            if (uv.x < 0.02 || uv.x > 0.98 || uv.y < 0.02 || uv.y > 0.98) return vec4(0.5, 0.5, 0.0, 0.0);
             float edge = smoothstep(0.02, 0.08, uv.x) * (1.0 - smoothstep(0.92, 0.98, uv.x))
                        * smoothstep(0.02, 0.08, uv.y) * (1.0 - smoothstep(0.92, 0.98, uv.y));
-            return texture(uSwashTex, uv) * edge;
+            vec4 raw = texture(uSwashFlowTex, uv);
+            return vec4(mix(vec2(0.5), raw.rg, edge), raw.b * edge, raw.a * edge);
         }
 
         void main() {
@@ -138,23 +156,43 @@ internal object SolidAndPbfShaders {
                 specPow = mix(54.0, 165.0, windowBand);
                 specStr = mix(0.42, 1.08, windowBand);
             } else if (uPatternType == 6) {
-                // Stratified coastal volcanic basalt boulder with crevice darkening, glossy wet splash zone & mossy top
+                // Stratified coastal volcanic basalt boulder with SWE overtopping cascades, gravity-projected rivulets & glossy wet splash zone
                 float grain = fbm2(vWorldPos.xz * 2.1 + vec2(vWorldPos.y * 1.6));
                 float strata = sin(vWorldPos.y * 11.0 + grain * 4.2) * 0.5 + 0.5;
                 float crevice = valueNoise(vWorldPos.xz * 7.5 + vWorldPos.y * 5.0);
-                vec4 sw = sampleShoreSwash(vWorldPos.xz);
-                float sheet = smoothstep(0.05, 0.30, sw.r);
+                vec4 sw = sampleShoreSwash(vWorldPos.xz, vWorldPos.y);
+                vec4 fl = sampleShoreFlow(vWorldPos.xz);
+                float sweDepth = sw.r;
+                float overtopSheet = fl.b;
+                float sheet = clamp(max(smoothstep(0.02, 0.25, sweDepth), max(sw.a, overtopSheet)), 0.0, 1.0);
                 float drying = sw.b;
-                float lowerFace = 1.0 - smoothstep(0.38, 0.82, N.y);
-                float nearWater = 1.0 - smoothstep(-0.02, 0.70, vWorldPos.y);
+                float lowerFace = 1.0 - smoothstep(0.38, 0.85, N.y);
+                float nearWater = 1.0 - smoothstep(-0.02, 0.85 + overtopSheet * 1.10, vWorldPos.y);
                 float submerged = 1.0 - smoothstep(-0.40, 0.02, vWorldPos.y);
-                float wetBase = clamp(max(submerged, max(sheet, drying) * lowerFace * (0.30 + 0.70 * nearWater)), 0.0, 1.0);
-                float moss = smoothstep(0.58, 0.88, N.y) * smoothstep(0.40, 1.20, vWorldPos.y) * (1.0 - wetBase);
+                float wetBase = clamp(max(submerged, max(overtopSheet * 1.15, max(sheet, drying) * lowerFace * (0.30 + 0.70 * nearWater))), 0.0, 1.0);
+                float moss = smoothstep(0.58, 0.88, N.y) * smoothstep(0.45, 1.25, vWorldPos.y) * (1.0 - wetBase);
                 vec3 basalt = mix(uColor.rgb * 0.62, uColor.rgb * 1.08, strata * 0.65 + crevice * 0.35);
                 base = mix(basalt, uAccentColor, moss * 0.60);
-                base *= mix(1.0, mix(0.58, 0.40, sheet), wetBase);
-                specPow = mix(24.0, mix(46.0, 120.0, sheet), wetBase);
-                specStr = mix(0.16, mix(0.26, 0.70, sheet), wetBase);
+                base *= mix(1.0, mix(0.56, 0.38, sheet), wetBase);
+
+                // Gravity-projected downslope cascading water streams & foamy rivulets running off overtopped boulder domes
+                float cascadeDrive = clamp(overtopSheet * 1.35 + sw.a * lowerFace * nearWater * 0.65, 0.0, 1.0);
+                if (cascadeDrive > 0.02 && vWorldPos.y > -0.05) {
+                    vec3 gParallel = normalize(vec3(0.0, -1.0, 0.0) - N * (-N.y) + vec3(0.0, -0.001, 0.0));
+                    float slopeFlow = sqrt(max(1.0 - N.y * N.y, 0.0));
+                    float downCoord = dot(vWorldPos, gParallel);
+                    float azimuth = atan(N.z, N.x + 1e-4);
+                    vec2 rivUv = vec2(azimuth * 2.8 + grain * 1.4, downCoord * 1.75 - uTime * (1.9 + overtopSheet * 2.6));
+                    float rivWave = valueNoise(rivUv * vec2(2.6, 1.2)) * 0.60 + valueNoise(rivUv * vec2(5.8, 2.4) + vec2(3.1, 1.7)) * 0.40;
+                    float rivulet = smoothstep(0.50, 0.80, rivWave) * cascadeDrive * (0.30 + 0.70 * slopeFlow);
+                    float froth = smoothstep(0.64, 0.88, rivWave) * overtopSheet * (0.45 + 0.55 * slopeFlow);
+                    base = mix(base, vec3(0.76, 0.88, 0.92), clamp(froth * 0.62 + rivulet * 0.16, 0.0, 0.72));
+                    sheet = max(sheet, clamp(rivulet * 1.15 + overtopSheet * 0.85, 0.0, 1.0));
+                    wetBase = max(wetBase, clamp(cascadeDrive * 0.95, 0.0, 1.0));
+                }
+
+                specPow = mix(24.0, mix(46.0, 148.0, sheet), wetBase);
+                specStr = mix(0.16, mix(0.28, 0.84, sheet), wetBase);
             } else if (uPatternType == 8) {
                 // Commercial 41.5m Container Freighter steel hull: copper-red antifouling, crisp white boot-stripe, deep navy freeboard, utility steel deck
                 float aboveWaterline = smoothstep(0.36, 0.46, vLocalPos.y);
@@ -237,29 +275,43 @@ internal object SolidAndPbfShaders {
                 fragColor = vec4(acesToneMap(glassCol * 1.08), glassAlpha);
                 return;
             } else if (uPatternType == 15) {
-                // Weathered tropical timber pier planks & submerged barnacle-darkened pilings
+                // Weathered tropical timber pier planks & submerged barnacle-darkened pilings with draining wave run-down streams
                 float grain = fbm2(vec2(vWorldPos.x * 4.5 + vWorldPos.y * 1.2, vWorldPos.z * 2.2));
                 float woodFiber = sin(vWorldPos.x * 22.0 + grain * 5.0) * 0.5 + 0.5;
                 vec3 dryWood = mix(uColor.rgb * 0.78, uAccentColor * 1.05, woodFiber * 0.55 + grain * 0.45);
-                vec4 sw = sampleShoreSwash(vWorldPos.xz);
-                float sheet = smoothstep(0.05, 0.28, sw.r);
+                vec4 sw = sampleShoreSwash(vWorldPos.xz, vWorldPos.y);
+                vec4 fl = sampleShoreFlow(vWorldPos.xz);
+                float sweDepth = sw.r;
+                float overtopSheet = fl.b;
+                float sheet = clamp(max(smoothstep(0.02, 0.25, sweDepth), max(sw.a, overtopSheet)), 0.0, 1.0);
                 float drying = sw.b;
                 float piling = 1.0 - smoothstep(0.42, 0.80, N.y);
                 float deck = smoothstep(0.72, 0.92, N.y);
                 float submerged = 1.0 - smoothstep(-0.55, 0.02, vWorldPos.y);
-                float splash = (1.0 - smoothstep(0.02, 0.48, vWorldPos.y)) * piling;
-                // Swash under the pier is "wet" because the seabed is underwater. Keep that
-                // off the posts above the splash, and let drying climb only a short way.
-                float recede = max(sheet, drying) * (1.0 - smoothstep(0.12, 0.72, vWorldPos.y)) * piling;
+                float splash = (1.0 - smoothstep(0.02, 0.55 + overtopSheet * 0.75, vWorldPos.y)) * piling;
+                // Keep swash moisture on the wet splash/run-down zone of the pilings while keeping top deck dry
+                float recede = max(sheet, drying) * (1.0 - smoothstep(0.14, 0.85 + overtopSheet * 0.65, vWorldPos.y)) * piling;
                 float pilingWet = clamp(max(max(submerged, splash), recede), 0.0, 1.0);
-                // Deck stays dry. Only the underside and low curbs pick up spray.
                 float deckSplash = sheet * (1.0 - deck) * (1.0 - smoothstep(0.20, 0.85, vWorldPos.y));
                 float wetWaterline = clamp(max(pilingWet, deckSplash), 0.0, 1.0);
                 float barnacleBand = (1.0 - smoothstep(-0.85, 0.15, vWorldPos.y)) * smoothstep(0.45, 0.78, valueNoise(vWorldPos.xz * 14.0 + vWorldPos.y * 8.0));
                 base = mix(dryWood, dryWood * vec3(0.40, 0.44, 0.40), wetWaterline * mix(0.55, 0.88, max(sheet, submerged)));
                 base = mix(base, vec3(0.22, 0.28, 0.20), barnacleBand * 0.55);
-                specPow = mix(22.0, mix(40.0, 110.0, max(sheet, submerged)), wetWaterline);
-                specStr = mix(0.16, mix(0.24, 0.62, max(sheet, submerged)), wetWaterline);
+
+                // Gravity-projected vertical run-down streams on splashed pier pilings
+                float pilingCascade = piling * clamp(overtopSheet * 1.25 + sw.a * 0.55, 0.0, 1.0) * (1.0 - smoothstep(0.05, 1.15, vWorldPos.y));
+                if (pilingCascade > 0.02 && vWorldPos.y > -0.05) {
+                    vec3 gParallel = normalize(vec3(0.0, -1.0, 0.0) - N * (-N.y) + vec3(0.0, -0.001, 0.0));
+                    float downCoord = dot(vWorldPos, gParallel);
+                    float azimuth = atan(N.z, N.x + 1e-4);
+                    float drip = valueNoise(vec2(azimuth * 3.5, downCoord * 2.1 - uTime * 2.4));
+                    float dripStreak = smoothstep(0.54, 0.84, drip) * pilingCascade;
+                    base = mix(base, vec3(0.76, 0.86, 0.90), dripStreak * 0.38);
+                    sheet = max(sheet, dripStreak);
+                }
+
+                specPow = mix(22.0, mix(42.0, 132.0, max(sheet, submerged)), wetWaterline);
+                specStr = mix(0.16, mix(0.26, 0.72, max(sheet, submerged)), wetWaterline);
             } else if (uPatternType == 16) {
                 // Iridescent schooling tropical reef fish scales with bright dorsal stripe
                 float scaleShimmer = 0.86 + 0.14 * sin(vLocalPos.z * 34.0 + vLocalPos.y * 18.0);

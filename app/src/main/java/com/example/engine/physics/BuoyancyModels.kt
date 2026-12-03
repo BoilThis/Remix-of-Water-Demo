@@ -44,6 +44,7 @@ data class BuoyantBody(
     var hasPrevBowWave: Boolean = false,
     var bowSliceZ: Float = 1.12f,
     var bowSliceIntensity: Float = 0f,
+    var bowPlungeSpeed: Float = 0f,
     var patrolAngle: Float = 0f,
     var helmSteerSmoothed: Float = 0f,
     var helmThrottleSmoothed: Float = 0f
@@ -64,6 +65,7 @@ data class BuoyantBody(
         mass = spec.baseMass
         planingFactor = 0f
         bowSliceIntensity = 0f
+        bowPlungeSpeed = 0f
         bowSliceZ = spec.sprayStations.first().z * 0.65f
         helmSteerSmoothed = 0f
         helmThrottleSmoothed = 0f
@@ -94,5 +96,7 @@ data class SprayParticle(
     var maxLife: Float = 1f,
     var size: Float = 1f,
     var isBubble: Boolean = false,
-    var isDroplet: Boolean = false
+    var isDroplet: Boolean = false,
+    var diameterMm: Float = 2.0f,
+    var canSplashdown: Boolean = false
 )

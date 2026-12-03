@@ -41,6 +41,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.engine.model.CameraViewMode
 import com.example.engine.model.PropKind
@@ -89,7 +94,6 @@ fun ControlHud(
     onBoatControl: (Float, Float) -> Unit,
     onSkyFlightControl: (Float, Float, Float, Boolean) -> Unit,
     onTogglePaddle: () -> Unit,
-    onToggleRain: () -> Unit,
     onTogglePause: () -> Unit,
     onResetScene: () -> Unit,
     onToggleSheet: () -> Unit,
@@ -99,6 +103,9 @@ fun ControlHud(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 680.dp
         val isTank = state.params.mode == SimulationMode.PARTICLE_TANK
+        val maxSheetHeight = (maxHeight - 104.dp).coerceAtLeast(210.dp)
+        val maxSheetBodyHeight = (maxHeight * 0.42f).coerceIn(160.dp, 265.dp)
+        var showReleaseNotes by rememberSaveable { mutableStateOf(false) }
 
         // 1. Top Mode Switcher & Live Telemetry Bar
         TopTelemetryBar(
@@ -117,7 +124,6 @@ fun ControlHud(
             state = state,
             onToggleTouchMode = onToggleTouchMode,
             onCycleCameraViewMode = onCycleCameraViewMode,
-            onToggleFollowBoat = onToggleFollowBoat,
             onDropProp = {
                 val nextKind = if (state.telemetry.propCount % 2 == 0) PropKind.BUOY else PropKind.CRATE
                 onSpawnProp(nextKind)
@@ -125,7 +131,6 @@ fun ControlHud(
             onToggleBoatOrPaddle = {
                 if (isTank) onTogglePaddle() else onToggleBoat()
             },
-            onToggleRain = onToggleRain,
             onTogglePause = onTogglePause,
             onResetScene = onResetScene,
             modifier = Modifier
@@ -153,6 +158,7 @@ fun ControlHud(
                 BoatHelmCluster(
                     activeVessel = state.params.vesselType,
                     anchored = state.params.boatAnchored || state.telemetry.boatAnchored,
+                    followingBoat = state.params.cameraViewMode == CameraViewMode.BOAT_CHASE || state.params.followBoatCamera,
                     grounded = state.telemetry.boatGrounded,
                     planing = state.telemetry.boatPlaning,
                     airborne = state.telemetry.boatAirborne,
@@ -160,7 +166,8 @@ fun ControlHud(
                     speedKnots = state.telemetry.boatSpeedKnots,
                     onSelectVessel = onSelectVessel,
                     onBoatControl = onBoatControl,
-                    onToggleAnchor = onToggleAnchor
+                    onToggleAnchor = onToggleAnchor,
+                    onToggleFollowBoat = onToggleFollowBoat
                 )
             }
         }
@@ -209,6 +216,8 @@ fun ControlHud(
 
             CollapsibleControlSheet(
                 state = state,
+                maxSheetHeight = maxSheetHeight,
+                maxBodyHeight = maxSheetBodyHeight,
                 onToggleSheet = onToggleSheet,
                 onSelectTab = onSelectTab,
                 onSelectPreset = onSelectPreset,
@@ -221,8 +230,13 @@ fun ControlHud(
                 onToggleBoat = onToggleBoat,
                 onToggleAnchor = onToggleAnchor,
                 onToggleFollowBoat = onToggleFollowBoat,
-                onResetScene = onResetScene
+                onResetScene = onResetScene,
+                onOpenReleaseNotes = { showReleaseNotes = true }
             )
+        }
+
+        if (showReleaseNotes) {
+            ReleaseNotesDialog(onDismiss = { showReleaseNotes = false })
         }
     }
 }
@@ -230,6 +244,8 @@ fun ControlHud(
 @Composable
 private fun CollapsibleControlSheet(
     state: SimulationUiState,
+    maxSheetHeight: androidx.compose.ui.unit.Dp,
+    maxBodyHeight: androidx.compose.ui.unit.Dp,
     onToggleSheet: () -> Unit,
     onSelectTab: (ControlTab) -> Unit,
     onSelectPreset: (SimulationPreset) -> Unit,
@@ -242,7 +258,8 @@ private fun CollapsibleControlSheet(
     onToggleBoat: () -> Unit,
     onToggleAnchor: () -> Unit,
     onToggleFollowBoat: () -> Unit,
-    onResetScene: () -> Unit
+    onResetScene: () -> Unit,
+    onOpenReleaseNotes: () -> Unit
 ) {
     val presetName = presetTitle(state.params.activePreset)
 
@@ -252,6 +269,7 @@ private fun CollapsibleControlSheet(
         border = BorderStroke(1.dp, GlassHairlineBorder),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = maxSheetHeight)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -271,6 +289,7 @@ private fun CollapsibleControlSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -280,14 +299,38 @@ private fun CollapsibleControlSheet(
                         tint = OceanicCyan,
                         modifier = Modifier.size(20.dp)
                     )
-                    Column {
-                        Text(
-                            text = presetName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = IceWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = presetName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = IceWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                color = OceanicCyan.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, OceanicCyan.copy(alpha = 0.35f)),
+                                modifier = Modifier.testTag("hud_version_badge")
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.release_notes_version_pill,
+                                        BuildConfig.VERSION_NAME,
+                                        BuildConfig.VERSION_CODE
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OceanicCyan,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         val subtitle = if (state.params.mode == SimulationMode.PARTICLE_TANK) {
                             "${state.telemetry.particleCount} PBF Particles • ${state.params.pbfSubsteps} substeps"
                         } else {
@@ -296,7 +339,9 @@ private fun CollapsibleControlSheet(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = SeaMist
+                            color = SeaMist,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -353,11 +398,21 @@ private fun CollapsibleControlSheet(
                     )
                 }
 
-                // Scrollable Tab Body (capped height so live 3D water remains visible above)
+                var opticsSection by rememberSaveable { mutableStateOf(OpticsSubSection.SKY) }
+                if (state.activeTab == ControlTab.OPTICS) {
+                    OpticsSubTabBar(
+                        activeSection = opticsSection,
+                        onSelectSection = { opticsSection = it },
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
+                    )
+                }
+
+                // Scrollable Tab Body (capped adaptively so live 3D water & top bar remain unobstructed)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 265.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(max = maxBodyHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -365,7 +420,8 @@ private fun CollapsibleControlSheet(
                     when (state.activeTab) {
                         ControlTab.PRESETS -> PresetsTabContent(
                             activePreset = state.params.activePreset,
-                            onSelectPreset = onSelectPreset
+                            onSelectPreset = onSelectPreset,
+                            onOpenReleaseNotes = onOpenReleaseNotes
                         )
                         ControlTab.PHYSICS -> PhysicsTabContent(
                             params = state.params,
@@ -375,6 +431,7 @@ private fun CollapsibleControlSheet(
                         )
                         ControlTab.OPTICS -> OpticsTabContent(
                             params = state.params,
+                            activeSection = opticsSection,
                             onUpdateParams = onUpdateParams
                         )
                         ControlTab.OBJECTS -> ObjectsTabContent(

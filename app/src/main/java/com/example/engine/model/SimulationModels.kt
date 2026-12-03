@@ -8,6 +8,7 @@ enum class SimulationMode {
 
 enum class CameraViewMode(val label: String) {
     ORBIT("Orbit"),
+    BOAT_CHASE("Chase"),
     CAPTAIN_FPV("Helm"),
     SKY_FLY("Fly"),
     WATERLINE_SPLIT("Split"),
@@ -39,7 +40,7 @@ enum class QualityTier(
         reflScale = 0.25f,
         reflMaxDim = 448,
         underwaterRaySteps = 3,
-        swashStepStride = 3,
+        swashStepStride = 1,
         label = "LOW"
     ),
     MEDIUM(
@@ -53,7 +54,7 @@ enum class QualityTier(
         reflScale = 0.30f,
         reflMaxDim = 576,
         underwaterRaySteps = 6,
-        swashStepStride = 2,
+        swashStepStride = 1,
         label = "MED"
     ),
     HIGH(

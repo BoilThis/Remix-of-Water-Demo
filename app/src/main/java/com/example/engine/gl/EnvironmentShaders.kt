@@ -1,6 +1,7 @@
 package com.example.engine.gl
 
 import com.example.engine.gl.CommonShadowShaders.GLSL_BATHY_COMMON
+import com.example.engine.gl.CommonShadowShaders.GLSL_CLOUD_REFLECTION_COMMON
 import com.example.engine.gl.CommonShadowShaders.GLSL_NOISE_COMMON
 import com.example.engine.gl.CommonShadowShaders.GLSL_SHADOW_COMMON
 import com.example.engine.gl.CommonShadowShaders.GLSL_SKY_COMMON
@@ -124,6 +125,7 @@ internal object EnvironmentShaders {
         uniform sampler2D uNormTex1;
         uniform sampler2D uDispTex0;
         uniform sampler2D uSwashTex;
+        uniform sampler2D uCoastalTex;
         uniform int uHasCoastalSwash;
         uniform float uTileL0;
         uniform float uTileL1;
@@ -144,6 +146,7 @@ internal object EnvironmentShaders {
         $GLSL_NOISE_COMMON
         $GLSL_BATHY_COMMON
         $GLSL_SKY_COMMON
+        $GLSL_CLOUD_REFLECTION_COMMON
 
         // Scattered beach stones. The lattice is warped and rotated so stones
         // don't sit in world-aligned rows, and each stone is an ellipse.
@@ -186,20 +189,27 @@ internal object EnvironmentShaders {
                 }
             }
             float edge = sqrt(secondDist) - sqrt(minDist);
-            float presence = smoothstep(0.22, 0.58, hash21(bestCell + vec2(cellId * 11.3, 5.1)));
-            float rad = 0.10 + hash21(bestCell + vec2(8.1, 2.4)) * 0.18;
-            float pebbleMask = smoothstep(0.035, 0.12, edge) * (1.0 - smoothstep(rad, rad + 0.14, minDist)) * presence;
-            float dome = clamp(1.0 - minDist * 2.4, 0.2, 1.0);
+            float presence = smoothstep(0.32, 0.68, hash21(bestCell + vec2(cellId * 11.3, 5.1)));
+            float rad = 0.06 + hash21(bestCell + vec2(8.1, 2.4)) * 0.11;
+            float pebbleMask = smoothstep(0.05, 0.14, edge) * (1.0 - smoothstep(rad, rad + 0.08, minDist)) * presence;
+            float dome = clamp(1.0 - minDist * 3.2, 0.25, 1.0);
             return vec3(pebbleMask, cellId, dome);
         }
 
         void main() {
             if (uClipMode == 1 && vWorldPos.y < -0.08) discard;
 
-            // Baked bathymetry gradient, not the coarse mesh normal. The seabed
-            // grid is sparse offshore, and its vertex normals shade as squares.
+            // Continuous analytical elevation & smooth foreshore normals eliminate flat-triangle facets on the beach
             vec3 sbInfo = sampleCoastalBathy(vWorldPos.xz, 1);
-            vec3 N = normalize(vec3(-sbInfo.g, 1.0, -sbInfo.b));
+            float analyticY = sbInfo.r;
+            vec2 beachGrad = sbInfo.gb;
+            if (analyticY > -0.55 && analyticY < 2.25) {
+                float eps = 0.22;
+                float hx = getSeabedHeight(vWorldPos.xz + vec2(eps, 0.0), 1);
+                float hz = getSeabedHeight(vWorldPos.xz + vec2(0.0, eps), 1);
+                beachGrad = vec2((hx - analyticY) / eps, (hz - analyticY) / eps);
+            }
+            vec3 N = normalize(vec3(-beachGrad.x, 1.0, -beachGrad.y));
             vec3 sunDir = normalize(uSunDir);
             vec3 L = getCelestialLightDir(sunDir);
             vec3 V = normalize(uCamPos - vWorldPos);
@@ -226,26 +236,26 @@ internal object EnvironmentShaders {
             vec3 albedo = mix(warmSand, tropicalGrass, clamp(vegMask, 0.0, 1.0));
             albedo = mix(albedo, basaltCliff, clamp(rockMask, 0.0, 1.0));
 
-            // Scattered coastal beach pebbles & tide-line shingle clusters on gentle sand slopes
+            // Fine scattered coastal shingle & beach pebbles kept above the gleaming foreshore wash
             float pebblePresence = 0.0;
             float pebbleDome = 0.0;
-            if (uClipMode == 0 && vWorldPos.y > -0.65 && vWorldPos.y < 2.15 && rockMask < 0.45) {
-                float shingleCluster = smoothstep(0.40, 0.72, fbm2(vWorldPos.xz * 0.55 + vec2(3.4, -1.8)));
-                float bandFade = smoothstep(-0.65, -0.05, vWorldPos.y) * (1.0 - smoothstep(1.25, 2.15, vWorldPos.y));
-                vec3 pMed = evalBeachPebbles(vWorldPos.xz, 3.6);
-                vec3 pSmall = evalBeachPebbles(vWorldPos.xz + vec2(5.2, -3.1), 8.2);
-                float pMask = max(pMed.x, pSmall.x * 0.85) * shingleCluster * bandFade * (1.0 - vegMask * 0.8);
+            if (uClipMode == 0 && vWorldPos.y > 0.26 && vWorldPos.y < 2.25 && rockMask < 0.45) {
+                float shingleCluster = smoothstep(0.46, 0.78, fbm2(vWorldPos.xz * 0.65 + vec2(3.4, -1.8)));
+                float bandFade = smoothstep(0.28, 0.56, vWorldPos.y) * (1.0 - smoothstep(1.35, 2.25, vWorldPos.y));
+                vec3 pMed = evalBeachPebbles(vWorldPos.xz, 7.5);
+                vec3 pSmall = evalBeachPebbles(vWorldPos.xz + vec2(5.2, -3.1), 15.5);
+                float pMask = max(pMed.x, pSmall.x * 0.85) * shingleCluster * bandFade * (1.0 - vegMask * 0.85);
                 float pSeed = (pMed.x >= pSmall.x) ? pMed.y : pSmall.y;
                 pebbleDome = (pMed.x >= pSmall.x) ? pMed.z : pSmall.z;
-                vec3 pCol = mix(vec3(0.36, 0.34, 0.32), vec3(0.68, 0.61, 0.50), pSeed);
-                pCol = mix(pCol, vec3(0.48, 0.38, 0.32), smoothstep(0.65, 0.92, pSeed));
-                pCol *= (0.76 + 0.24 * pebbleDome);
-                albedo = mix(albedo, pCol, clamp(pMask * 0.92, 0.0, 1.0));
+                vec3 pCol = mix(vec3(0.40, 0.38, 0.35), vec3(0.72, 0.65, 0.54), pSeed);
+                pCol = mix(pCol, vec3(0.54, 0.44, 0.37), smoothstep(0.65, 0.92, pSeed));
+                pCol *= (0.78 + 0.22 * pebbleDome);
+                albedo = mix(albedo, pCol, clamp(pMask * 0.85, 0.0, 1.0));
                 pebblePresence = clamp(pMask, 0.0, 1.0);
             }
 
             // Underwater coral reef clusters & dark seagrass beds visible through clear Snell refraction
-            float depth = max(0.0, -vWorldPos.y);
+            float depth = max(0.0, -analyticY);
             if (uClipMode == 0 && depth > 0.25) {
                 float reefPatch = fbm2(vWorldPos.xz * 0.36 + vec2(4.2, -2.7));
                 float coralHeads = smoothstep(0.56, 0.76, reefPatch) * smoothstep(0.32, 1.15, depth) * (1.0 - smoothstep(3.8, 6.2, depth));
@@ -261,74 +271,93 @@ internal object EnvironmentShaders {
                 albedo = mix(albedo, coralCol, clamp(coralHeads * 0.82, 0.0, 1.0));
             }
 
-            // Live FFT Wave-Synced Shoreline Wet Sand (advances with incoming wave crests & drains cleanly with glossy sheen)
-            vec2 shoreOutward = normalize(-vec2(sbInfo.y, sbInfo.z) + vec2(1e-5, 0.0));
-            float windFacing = dot(shoreOutward, -windDir);
-            float windExposure = mix(0.28, 1.22, smoothstep(-0.65, 0.75, windFacing));
-            vec2 bayVec = (vWorldPos.xz - vec2(0.0, -14.0)) / vec2(22.0, 14.0);
-            float shelterFactor = 1.0 - exp(-dot(bayVec, bayVec)) * 0.52;
-            float seaEnergy = clamp(uWaveHeight * 0.62 + uWindSpeed * 0.032 + uStormFactor * 0.45, 0.07, 1.38);
-            float localSurf = clamp(seaEnergy * windExposure * shelterFactor, 0.05, 1.45);
+            // Strictly Physics-Driven Two-Front Darcy Porous Wet Sand (ZERO fixed elevation cutoffs!)
+            // Front 1 (surfaceFilm = sw.a): brief liquid drainage dielectric film on EXPOSED sand after a wave recedes.
+            // Front 2 (poreWet = sw.b): slow-draining subsurface capillary pore saturation -> warm satin-damp sand.
+            vec2 windFlow = windDir * (uTime * (0.08 + uWindSpeed * 0.008));
+            float submerged = (1.0 - smoothstep(-0.22, 0.04, analyticY)) * (1.0 - vegMask);
+            float poreWet = submerged;
+            float surfaceFilm = submerged;
+            float swashWisp = 0.0;
+            // Continuous water-cover mask: air-water dielectric sheen lives on exposed sand and hands off
+            // smoothly to the water surface Fresnel as liquid depth grows (eliminates hard seaward line).
+            float waterCover = 1.0 - smoothstep(-0.14, 0.03, analyticY);
 
-            vec2 seaProbeA = (vWorldPos.xz + shoreOutward * 2.4) / max(uTileL0, 1.0);
-            vec2 seaProbeB = (vWorldPos.xz + shoreOutward * 4.2) / max(uTileL0, 1.0);
-            float fftH0 = (textureLod(uDispTex0, seaProbeA, 0.0).g * 2.0 - 1.0) * 3.2;
-            float fftH1 = (textureLod(uDispTex0, seaProbeB, 0.0).g * 2.0 - 1.0) * 3.2;
-            float incomingWave = max(fftH0, fftH1 * 0.85) * (0.25 + 0.75 * clamp(uWaveHeight, 0.1, 1.8));
-
-            vec2 windFlow = windDir * (uTime * (0.14 + uWindSpeed * 0.015));
-            float setGroupA = valueNoise(vWorldPos.xz * 0.12 - windFlow);
-            float setGroupB = valueNoise(vWorldPos.xz * 0.27 + vec2(4.1, -2.7) - windFlow * 1.35);
-            float setWarp = (setGroupA * 2.9 + setGroupB * 1.65) - 2.2;
-            float setEnvelope = smoothstep(0.24, 0.76, setGroupA * 0.65 + setGroupB * 0.35);
-            float surfSpeed = 1.15 + localSurf * 1.15;
-            float swashSurge = sin(uTime * surfSpeed - setWarp - max(vWorldPos.y, 0.0) * 2.2) * 0.5 + 0.5;
-            float swashRecede = sin(uTime * (surfSpeed * 0.78) + setWarp * 0.65 + 1.4) * 0.5 + 0.5;
-
-            float instantRunup = max(0.06, 0.12 + localSurf * 0.34 + incomingWave * 0.44 + swashSurge * setEnvelope * (0.16 + localSurf * 0.26));
-            float wetHighWater = max(instantRunup + 0.10, 0.28 + localSurf * 0.52 + max(swashSurge, swashRecede * 0.85) * 0.24);
-            float wetFactor = (1.0 - smoothstep(-0.08, wetHighWater + (grain - 0.5) * 0.12, vWorldPos.y)) * (1.0 - vegMask);
-            float slickFilm = (1.0 - smoothstep(-0.04, instantRunup + 0.09 + (grain - 0.5) * 0.06, vWorldPos.y)) * (1.0 - vegMask);
-
-            // Inside the cove the swash map replaces the sine wash. R is water on the
-            // sand right now. B is the drying band and falls off over about 9 seconds.
             if (uHasCoastalSwash == 1) {
                 vec2 swashUv = vec2((vWorldPos.x + 96.0) / 192.0, (vWorldPos.z + 80.0) / 136.0);
-                if (swashUv.x > 0.01 && swashUv.x < 0.99 && swashUv.y > 0.01 && swashUv.y < 0.99) {
-                    float swashEdge = smoothstep(0.01, 0.08, swashUv.x) * (1.0 - smoothstep(0.92, 0.99, swashUv.x))
-                                    * smoothstep(0.01, 0.08, swashUv.y) * (1.0 - smoothstep(0.92, 0.99, swashUv.y));
-                    vec4 sw = texture(uSwashTex, swashUv);
-                    float sheet = smoothstep(0.04, 0.24, sw.r);
-                    float drying = sw.b;
-                    float shoreBand = (1.0 - smoothstep(0.45, 1.35, vWorldPos.y)) * (1.0 - vegMask);
-                    float submerged = (1.0 - smoothstep(-0.16, 0.04, vWorldPos.y)) * (1.0 - vegMask);
-                    wetFactor = clamp(max(submerged, max(sheet, drying) * shoreBand) * swashEdge, 0.0, 1.0);
-                    slickFilm = clamp(max(submerged * 0.85, sheet * shoreBand) * swashEdge, 0.0, 1.0);
+                if (swashUv.x > 0.005 && swashUv.x < 0.995 && swashUv.y > 0.005 && swashUv.y < 0.995) {
+                    float swashEdge = smoothstep(0.005, 0.06, swashUv.x) * (1.0 - smoothstep(0.94, 0.995, swashUv.x))
+                                    * smoothstep(0.005, 0.06, swashUv.y) * (1.0 - smoothstep(0.94, 0.995, swashUv.y));
+                    // 5-tap sub-texel diamond filter smoothly interpolates physical hydraulic heads (eta, eta_pore, eta_film)
+                    vec2 swStep = vec2(0.85 / 160.0);
+                    vec4 swC = texture(uSwashTex, swashUv);
+                    vec4 sw = swC * 0.40
+                        + texture(uSwashTex, clamp(swashUv + vec2(swStep.x, 0.0), vec2(0.003), vec2(0.997))) * 0.15
+                        + texture(uSwashTex, clamp(swashUv - vec2(swStep.x, 0.0), vec2(0.003), vec2(0.997))) * 0.15
+                        + texture(uSwashTex, clamp(swashUv + vec2(0.0, swStep.y), vec2(0.003), vec2(0.997))) * 0.15
+                        + texture(uSwashTex, clamp(swashUv - vec2(0.0, swStep.y), vec2(0.003), vec2(0.997))) * 0.15;
+
+                    // Decode exact hydraulic heads (meters) and evaluate against analytical elevation analyticY:
+                    // automatically produces wide damp gradients on flat beaches and tight bands on steep island slopes!
+                    float sweEta = mix(-0.60, 1.80, clamp(sw.r, 0.0, 1.0));
+                    float poreEta = mix(-0.60, 1.80, clamp(sw.b, 0.0, 1.0));
+                    float filmEta = mix(-0.60, 1.80, clamp(sw.a, 0.0, 1.0));
+                    float sweDepth = max(0.0, sweEta - analyticY);
+
+                    // Natural millimeter-scale coral sand capillary pore-size heterogeneity
+                    float grainHeadJitter = (fbm2(vWorldPos.xz * 1.45) - 0.5) * 0.026
+                                          + (fbm2(vWorldPos.xz * 4.35 + vec2(3.1, -1.7)) - 0.5) * 0.012;
+                    float zAbovePore = max(0.0, (analyticY + grainHeadJitter) - poreEta);
+                    float zAboveFilm = max(0.0, (analyticY + grainHeadJitter * 0.55) - filmEta);
+
+                    // Textbook van Genuchten (1980) soil water-retention curves for medium-coarse tropical coral sand:
+                    // h_c,pore = 0.110m (n = 2.55, m = 0.6078), h_c,film = 0.024m (n = 2.65, m = 0.6226)
+                    float vgPore = pow(1.0 + pow(zAbovePore / 0.110, 2.55), -0.6078);
+                    float vgFilm = pow(1.0 + pow(zAboveFilm / 0.024, 2.65), -0.6226);
+                    float activeSheet = smoothstep(0.002, 0.048, sweDepth);
+
+                    float dynPore = smoothstep(0.04, 0.92, max(vgPore, max(vgFilm, activeSheet))) * (1.0 - vegMask);
+                    float dynFilm = smoothstep(0.06, 0.90, max(vgFilm, activeSheet)) * (1.0 - vegMask);
+
+                    poreWet = clamp(mix(poreWet, max(submerged, dynPore), swashEdge), 0.0, 1.0);
+                    surfaceFilm = clamp(mix(surfaceFilm, max(submerged, dynFilm), swashEdge), 0.0, 1.0);
+                    swashWisp = sw.g * swashEdge * smoothstep(0.12, 0.65, dynFilm) * (1.0 - vegMask);
+
+                    float sweCover = smoothstep(0.008, 0.075, sweDepth);
+                    float deepCover = 1.0 - smoothstep(-0.18, -0.02, analyticY);
+                    waterCover = mix(waterCover, max(sweCover, deepCover), swashEdge);
                 }
             }
+            float exposedMask = clamp(1.0 - waterCover, 0.0, 1.0) * (1.0 - vegMask) * (1.0 - rockMask * 0.65);
+            float exposedFilm = surfaceFilm * exposedMask;
+            float wetFactor = max(poreWet, surfaceFilm);
 
-            // Analytical micro-normal perturbation (wind-blown sand ripples, pebble dome bevels & basalt rock strata)
+            // Analytical micro-normal perturbation: brief mirror film flattens sand ripples; satin-damp retains subtle grain
             float camDist = length(vWorldPos - uCamPos);
             float microBumpFade = 1.0 - smoothstep(18.0, 72.0, camDist);
             if (microBumpFade > 0.01) {
+                float rippleFlatten = clamp(surfaceFilm * 0.86 + poreWet * 0.24, 0.0, 0.90);
                 float rPhase = vWorldPos.x * 2.1 + vWorldPos.z * 1.55 + grain * 2.4;
-                vec2 sandRippleN = vec2(cos(rPhase) * 2.1, cos(rPhase) * 1.55) * 0.042 * (1.0 - vegMask) * (1.0 - rockMask) * (1.0 - slickFilm * 0.65);
-                vec2 pebbleN = vec2(sin(vWorldPos.x * 18.0 + pebbleDome * 6.0), cos(vWorldPos.z * 18.0 - pebbleDome * 6.0)) * pebblePresence * 0.16;
+                vec2 sandRippleN = vec2(cos(rPhase) * 2.1, cos(rPhase) * 1.55) * 0.042 * (1.0 - vegMask) * (1.0 - rockMask) * (1.0 - rippleFlatten);
+                vec2 pebbleN = vec2(sin(vWorldPos.x * 28.0 + pebbleDome * 6.0), cos(vWorldPos.z * 28.0 - pebbleDome * 6.0)) * pebblePresence * 0.18;
                 float rockStrataSlope = cos(vWorldPos.y * 8.5 + grain * 3.8) * 0.24 * rockMask;
                 N = normalize(N + vec3(sandRippleN.x + pebbleN.x + rockStrataSlope * 0.5, 0.0, sandRippleN.y + pebbleN.y + rockStrataSlope * 0.4) * microBumpFade);
             }
 
-            // Drying sand is darker and dull. The mirror film is only where water is still on it.
-            vec3 dryingTint = albedo * vec3(0.58, 0.56, 0.52);
-            vec3 sheetTint = albedo * vec3(0.32, 0.36, 0.40);
-            albedo = mix(albedo, dryingTint, wetFactor);
-            albedo = mix(albedo, sheetTint, slickFilm);
+            // Continuous Lekner-Dorf optical porosity darkening: warm golden-tan damp -> rich warm wet sand (zero abrupt step)
+            float poreSat = smoothstep(0.02, 0.88, poreWet);
+            float filmSat = smoothstep(0.03, 0.85, surfaceFilm);
+            float totalSat = clamp(max(poreSat * 0.84, filmSat), 0.0, 1.0);
+            vec3 leknerWet = pow(max(albedo, vec3(0.001)), vec3(1.24 + 0.10 * filmSat)) * mix(vec3(0.70, 0.63, 0.53), vec3(0.54, 0.49, 0.43), filmSat);
+            albedo = mix(albedo, leknerWet, totalSat);
 
             float cloudVis = sampleCloudShadow(
                 vWorldPos, sunDir, uCloudType, uCloudCoverage, uCloudAltitude,
                 windDir, uWindSpeed, uTime, uStormFactor, uCloudShadowsEnabled, uCloudVolTex
             );
-            float sunShadowRaw = sampleSunShadowRaw(vWorldPos, N, L);
+            // Smooth analytical normal + gentle foreshore shadow lift eliminates curved-triangle self-shadow acne on close-up sand
+            vec3 shadowSamplePos = vWorldPos + N * (0.068 * smoothstep(-0.32, 0.24, analyticY) * (1.0 - smoothstep(1.2, 2.4, analyticY)));
+            float sunShadowRaw = sampleSunShadowRaw(shadowSamplePos, N, L);
             float directSunVis = cloudVis * mix(0.24, 1.0, sunShadowRaw);
             float diff = max(dot(N, L), 0.0);
             vec3 ambient = getCelestialAmbient(sunDir, uStormFactor, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
@@ -336,22 +365,41 @@ internal object EnvironmentShaders {
 
             vec3 color = albedo * (ambient + sunColor * diff * 0.98 * directSunVis);
 
-            // Wet sand glossy sky & sun/moon reflection sheen + crisp dry quartz sand micro-glint
-            if (vWorldPos.y > -0.08) {
+            // Continuous exposed-sand wet sheen: subtle natural dielectric reflection & satin highlights that fade
+            // smoothly to zero both upward into dry sand and seaward under liquid water (zero analyticY cliff!).
+            float exposedWet = max(poreSat * exposedMask, exposedFilm);
+            if (exposedWet > 0.005) {
+                float filmSheenEnv = smoothstep(0.04, 0.88, exposedFilm);
+                if (swashWisp > 0.04 && filmSheenEnv > 0.02) {
+                    float wispNoise = smoothstep(0.46, 0.82, fbm2(vWorldPos.xz * 2.5 - windFlow * 0.45));
+                    float foamLace = swashWisp * wispNoise * smoothstep(0.05, 0.55, exposedFilm) * 0.28;
+                    vec3 foamTint = mix(ambient * 1.12, sunColor * 0.85 + ambient * 0.65, directSunVis);
+                    color = mix(color, foamTint, clamp(foamLace, 0.0, 0.30));
+                }
                 vec3 H = normalize(L + V);
-                if (wetFactor > 0.02) {
-                    float filmNoise = 0.85 + 0.15 * sin(vWorldPos.x * 5.0 - uTime * 2.0 + vWorldPos.z * 3.5);
-                    float wetPow = mix(28.0, 140.0, clamp(slickFilm, 0.0, 1.0));
-                    float wetSpec = pow(max(dot(N, H), 0.0001), wetPow) * (wetFactor * 0.10 + slickFilm * 0.95) * filmNoise * (1.0 - uStormFactor * 0.55) * cloudVis * sunShadowRaw;
-                    float wetFresnel = pow(max(1.0 - max(dot(N, V), 0.0), 0.0001), 3.2);
-                    vec3 wetSky = computeAtmosphereSky(reflect(-V, N), sunDir, uStormFactor, uAtmosphereHaze, uTime, false);
-                    color = mix(color, wetSky * 0.92, slickFilm * wetFresnel * 0.78 * (1.0 - uStormFactor * 0.35));
-                    color += sunColor * wetSpec * 0.55;
+                float NdotV = max(dot(N, V), 0.0);
+                float NdotH = max(dot(N, H), 0.0001);
+
+                // Subtle micro-rough dielectric sheen on exposed wet sand: warm rich sand with gentle sky luster
+                if (filmSheenEnv > 0.005) {
+                    vec3 R = reflect(-V, N);
+                    R.y = max(R.y, 0.008);
+                    float filmFresnel = 0.0204 + 0.42 * pow(max(1.0 - NdotV, 0.0001), 4.4);
+                    float sheenWeight = filmSheenEnv * clamp(filmFresnel * 0.72, 0.0, 0.30) * (1.0 - uStormFactor * 0.30);
+                    vec3 wetSky = computeSkyWithClouds(vWorldPos, normalize(R), sunDir, uStormFactor, uCloudCoverage, uTime, false);
+                    color = mix(color, wetSky * 0.88, sheenWeight);
                 }
-                if (vegMask < 0.3 && wetFactor < 0.4) {
-                    float quartzSparkle = pow(valueNoise(vWorldPos.xz * 26.0), 7.0) * (1.0 - vegMask) * (1.0 - wetFactor);
-                    color += sunColor * quartzSparkle * diff * cloudVis * sunShadowRaw * 0.22;
-                }
+
+                // Dual specular: subtle liquid glint on receding drainage film + soft warm satin sheen on damp sand
+                float filmMicro = 0.92 + 0.08 * sin(vWorldPos.x * 4.2 - uTime * 0.85 + vWorldPos.z * 3.1);
+                float specMirror = pow(NdotH, 128.0) * filmSheenEnv * 0.38 * filmMicro;
+                float specSatin = pow(NdotH, 24.0) * poreSat * exposedMask * (1.0 - filmSheenEnv * 0.65) * 0.08;
+                color += sunColor * (specMirror + specSatin) * (1.0 - uStormFactor * 0.48) * cloudVis * sunShadowRaw;
+            }
+            float drySparkleMask = smoothstep(-0.02, 0.14, analyticY) * (1.0 - vegMask) * (1.0 - wetFactor);
+            if (drySparkleMask > 0.01) {
+                float quartzSparkle = pow(valueNoise(vWorldPos.xz * 26.0), 7.0) * drySparkleMask;
+                color += sunColor * quartzSparkle * diff * cloudVis * sunShadowRaw * 0.20;
             }
 
             // Underwater live 2-cascade FFT-warped cellular Voronoi chromatic caustics + directional sun shadow occlusion
@@ -382,11 +430,12 @@ internal object EnvironmentShaders {
                 vec3 caustics = vec3(cR, cG, cB) + vec3(0.85, 0.96, 1.05) * cFine * 0.36;
 
                 float depthFade = exp(-depth * (0.19 / max(uWaterClarity, 0.2)));
-                float shallowBoost = smoothstep(0.02, 0.24, depth);
+                float shallowBoost = smoothstep(0.06, 0.36, depth);
                 float caustDay = getDayFactor(sunDir);
                 float caustVis = mix(0.04, 1.0, caustDay * caustDay) * (1.0 - smoothstep(60.0, 380.0, camDist));
                 color += caustics * sunColor * uCausticIntensity * depthFade * shallowBoost * totalUnderShadow * cloudVis * 0.38 * caustVis;
-                color *= mix(0.54, 1.0, hullShadow);
+                float underShadowFeather = smoothstep(0.01, 0.16, depth);
+                color *= mix(1.0, mix(0.54, 1.0, hullShadow), underShadowFeather);
             }
 
             // Cohesive fog: Beer-Lambert exponential underwater depth fog when submerged, else horizon sky fog

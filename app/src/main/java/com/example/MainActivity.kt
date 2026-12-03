@@ -69,7 +69,6 @@ fun TideForgeScreen(
             onBoatControl = viewModel::onBoatControl,
             onSkyFlightControl = viewModel::onSkyFlightControl,
             onTogglePaddle = viewModel::togglePaddle,
-            onToggleRain = viewModel::toggleRain,
             onTogglePause = viewModel::togglePause,
             onResetScene = viewModel::resetScene,
             onToggleSheet = viewModel::toggleSheet,

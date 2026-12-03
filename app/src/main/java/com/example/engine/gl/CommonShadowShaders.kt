@@ -70,7 +70,7 @@ internal object CommonShadowShaders {
         float sampleSunShadowRaw(vec3 worldPos, vec3 N, vec3 L) {
             if (uHasShadowMap == 0 || L.y < 0.03) return 1.0;
             float ndl = max(dot(N, L), 0.0);
-            vec3 biasedPos = worldPos + N * (0.030 + 0.065 * (1.0 - ndl));
+            vec3 biasedPos = worldPos + N * (0.042 + 0.085 * (1.0 - ndl));
             vec4 lightClip = uLightViewProj * vec4(biasedPos, 1.0);
             vec3 proj = (lightClip.xyz / max(lightClip.w, 0.0001)) * 0.5 + 0.5;
             if (proj.x <= 0.002 || proj.x >= 0.998 || proj.y <= 0.002 || proj.y >= 0.998 || proj.z >= 0.999) {
@@ -79,7 +79,7 @@ internal object CommonShadowShaders {
             float edgeX = smoothstep(0.002, 0.07, proj.x) * (1.0 - smoothstep(0.93, 0.998, proj.x));
             float edgeY = smoothstep(0.002, 0.07, proj.y) * (1.0 - smoothstep(0.93, 0.998, proj.y));
             float frustumFade = edgeX * edgeY;
-            float bias = max(0.0011 * (1.0 - ndl), 0.00035);
+            float bias = max(0.0016 * (1.0 - ndl), 0.00055);
             float refZ = proj.z - bias;
 
             // Per-pixel interleaved gradient noise angle rotates Poisson PCF disk for smooth penumbras
@@ -90,14 +90,14 @@ internal object CommonShadowShaders {
 
             float vis = 0.0;
             if (uShadowPcfTaps <= 4) {
-                float r = uShadowTexelSize * 1.45;
+                float r = uShadowTexelSize * 1.85;
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2(-0.62, -0.32) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2( 0.72, -0.40) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2(-0.38,  0.76) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2( 0.54,  0.66) * r, refZ));
                 vis *= 0.25;
             } else if (uShadowPcfTaps <= 6) {
-                float r = uShadowTexelSize * 1.75;
+                float r = uShadowTexelSize * 2.25;
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2( 0.28,  0.14) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2(-0.56,  0.22) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2( 0.16, -0.68) * r, refZ));
@@ -106,7 +106,7 @@ internal object CommonShadowShaders {
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2(-0.18,  0.90) * r, refZ));
                 vis *= (1.0 / 6.0);
             } else {
-                float r = uShadowTexelSize * 2.05;
+                float r = uShadowTexelSize * 2.55;
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2( 0.22,  0.12) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2(-0.44,  0.26) * r, refZ));
                 vis += texture(uShadowMap, vec3(proj.xy + rot * vec2( 0.18, -0.56) * r, refZ));
@@ -122,6 +122,46 @@ internal object CommonShadowShaders {
     """
 
     const val GLSL_SKY_COMMON = VolumetricSkyAssets.GLSL_ATMOS_COMMON
+
+    const val GLSL_CLOUD_REFLECTION_COMMON = """
+        // Synced atmospheric sky + 3D noise cloud reflection for water surface & glossy wet sand
+        vec3 computeSkyWithClouds(vec3 worldOrigin, vec3 dir, vec3 sunDir, float stormFactor, float cover, float t, bool includeCelestials) {
+            vec3 sky = computeAtmosphereSky(dir, sunDir, stormFactor, uAtmosphereHaze, t, includeCelestials);
+            if (uCloudType == 5 || dir.y <= 0.02) return sky;
+
+            float effCover = clamp(mix(cover, 0.88, stormFactor * 0.65), 0.0, 0.98);
+            if (uCloudType == 2) effCover = max(effCover, 0.64);
+            if (uCloudType == 4) effCover = max(effCover, 0.56);
+            if (effCover <= 0.04) return sky;
+
+            float cloudBaseY = mix(680.0, 1550.0, uCloudAltitude);
+            if (uCloudType == 3) cloudBaseY += 950.0;
+            vec2 hitXZ = worldOrigin.xz + dir.xz * ((cloudBaseY - worldOrigin.y) / max(dir.y, 0.06));
+            vec2 windDir = (length(uWindDir) > 0.001) ? normalize(uWindDir) : vec2(0.0, 1.0);
+            vec2 advect = windDir * (t * (0.008 + uWindSpeed * 0.0018));
+            vec2 uv = hitXZ / CLOUD_WORLD_SCALE + advect;
+
+            float n;
+            if (uCloudType == 3) {
+                vec2 windPerp = vec2(-windDir.y, windDir.x);
+                vec2 shearUv = vec2(dot(uv, windDir) * 0.65, dot(uv, windPerp) * 2.10);
+                n = textureLod(uCloudVolTex, vec3(shearUv * 1.45, 0.45), 0.0).a;
+            } else {
+                n = textureLod(uCloudVolTex, vec3(uv, 0.25 + uCloudAltitude * 0.35), 0.0).r;
+            }
+            float thresh = clamp(0.70 - effCover * 0.44, 0.14, 0.82);
+            if (uCloudType == 3) thresh += 0.08;
+            float mask = smoothstep(thresh, thresh + 0.26, n) * smoothstep(0.02, 0.22, dir.y);
+
+            float sunsetWarm = (1.0 - smoothstep(0.04, 0.34, clamp(sunDir.y, -0.2, 1.0))) * (1.0 - stormFactor * 0.75);
+            float nightF = getNightFactor(sunDir);
+            vec3 cloudLit = mix(vec3(0.98, 0.98, 0.97), vec3(0.98, 0.66, 0.40), sunsetWarm * 0.8);
+            cloudLit = mix(cloudLit, vec3(0.24, 0.32, 0.46), nightF);
+            cloudLit = mix(cloudLit, vec3(0.28, 0.33, 0.40), stormFactor * 0.82);
+            float alphaWeight = (uCloudType == 3) ? 0.34 : 0.72;
+            return mix(sky, cloudLit, mask * alphaWeight);
+        }
+    """
 
     const val GLSL_NOISE_COMMON = """
         float hash21(vec2 p) {

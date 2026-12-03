@@ -296,8 +296,8 @@ internal class BuoyancyHydrodynamics(
         val targetX = cos(body.patrolAngle) * orbitR
         val centerZ = if (params.mode == SimulationMode.COASTAL_SHORE) {
             when (body.vesselType) {
-                VesselType.CONTAINER_FREIGHTER -> 42.0f
-                VesselType.LUXURY_YACHT -> 18.0f
+                VesselType.CONTAINER_FREIGHTER -> 64.0f
+                VesselType.LUXURY_YACHT -> 26.0f
                 else -> 3.6f
             }
         } else {
@@ -305,8 +305,8 @@ internal class BuoyancyHydrodynamics(
         }
         val radiusZ = if (params.mode == SimulationMode.COASTAL_SHORE) {
             when (body.vesselType) {
-                VesselType.CONTAINER_FREIGHTER -> 14.0f
-                VesselType.LUXURY_YACHT -> 8.5f
+                VesselType.CONTAINER_FREIGHTER -> 26.0f
+                VesselType.LUXURY_YACHT -> 14.5f
                 else -> 3.4f
             }
         } else {
@@ -485,20 +485,19 @@ internal class BuoyancyHydrodynamics(
             body.vz *= (1f - 1.35f * dt).coerceAtLeast(0.2f)
         }
 
-        // 4. Expanded open-water cruising arena (220m Open Ocean, 140m Coastal for 45 kt runs; 34m for loose props)
-        val arenaCenterZ = if (params.mode == SimulationMode.COASTAL_SHORE) -4.0f else 0f
-        val maxArenaRadius = when {
-            !isBoat -> 34.0f
-            params.mode == SimulationMode.OPEN_OCEAN -> 220.0f
-            else -> 140.0f
-        }
-        val rX = body.x
-        val rZ = body.z - arenaCenterZ
-        val rDist = sqrt(rX * rX + rZ * rZ)
-        if (rDist > maxArenaRadius) {
-            val push = ((rDist - maxArenaRadius) * 0.65f).coerceAtMost(5.5f)
-            body.vx -= (rX / rDist) * push * dt
-            body.vz -= (rZ / rDist) * push * dt
+        // 4. Gentle containment ONLY for loose floating props (buoys/crates stay within 38m of the cove/origin);
+        //    piloted vessels sail freely out into the endless open ocean with zero invisible outer circle wall!
+        if (!isBoat) {
+            val arenaCenterZ = if (params.mode == SimulationMode.COASTAL_SHORE) -4.0f else 0f
+            val maxPropRadius = 38.0f
+            val rX = body.x
+            val rZ = body.z - arenaCenterZ
+            val rDist = sqrt(rX * rX + rZ * rZ)
+            if (rDist > maxPropRadius) {
+                val push = ((rDist - maxPropRadius) * 0.65f).coerceAtMost(5.5f)
+                body.vx -= (rX / rDist) * push * dt
+                body.vz -= (rZ / rDist) * push * dt
+            }
         }
 
         return dynamicTrimPitch to turnBankRoll

@@ -218,7 +218,10 @@ internal class TankAndSprayPasses(private val state: RendererState) {
     fun drawHullSpraySheets(
         sunDir: FloatArray,
         stormFactor: Float,
-        params: SimulationParams
+        params: SimulationParams,
+        hasDepth: Boolean = false,
+        targetWidth: Int = state.viewportWidth,
+        targetHeight: Int = state.viewportHeight
     ) {
         if (!params.sprayEnabled || state.camera.isUnderwater || state.spraySheetProg == 0 || state.spraySheetVao == 0) return
 
@@ -319,6 +322,14 @@ internal class TankAndSprayPasses(private val state: RendererState) {
                 GLES30.glUniform3fv(state.uLoc(spraySheetProg, "uSunDir"), 1, sunDir, 0)
                 GLES30.glUniform1f(state.uLoc(spraySheetProg, "uStormFactor"), stormFactor)
                 GLES30.glUniform1f(state.uLoc(spraySheetProg, "uTime"), state.simTime)
+                GLES30.glUniform1i(state.uLoc(spraySheetProg, "uHasDepth"), if (hasDepth) 1 else 0)
+                GLES30.glUniform2f(state.uLoc(spraySheetProg, "uInvViewport"), 1f / targetWidth.coerceAtLeast(1), 1f / targetHeight.coerceAtLeast(1))
+                GLES30.glUniform2f(state.uLoc(spraySheetProg, "uNearFar"), state.camera.nearPlane, state.camera.farPlane)
+                if (hasDepth) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.targets.sceneDepthTex)
+                    GLES30.glUniform1i(state.uLoc(spraySheetProg, "uSceneDepthTex"), 0)
+                }
                 GLES30.glBindVertexArray(state.spraySheetVao)
                 boundProgram = true
             }
@@ -335,6 +346,132 @@ internal class TankAndSprayPasses(private val state: RendererState) {
             GLES30.glBindVertexArray(0)
             GLES30.glDepthMask(true)
         }
+    }
+
+    /**
+     * Renders all active Stage 1 pooled 3D ballistic impact splash curtains (boulders, pier pilings,
+     * shore breakers, and boat hull wave slaps) in a single batched draw call.
+     */
+    fun drawImpactSplashCurtains(
+        sunDir: FloatArray,
+        stormFactor: Float,
+        params: SimulationParams,
+        hasDepth: Boolean = false,
+        targetWidth: Int = state.viewportWidth,
+        targetHeight: Int = state.viewportHeight
+    ) {
+        if (!params.sprayEnabled || state.camera.isUnderwater || state.spraySheetProg == 0 || state.impactCurtainVao == 0) return
+
+        val windRad = Math.toRadians(params.windDirectionDeg.toDouble()).toFloat()
+        val windX = cos(windRad) * params.windSpeed * 0.22f
+        val windZ = sin(windRad) * params.windSpeed * 0.22f
+
+        var activeSlots = 0
+        var ptr = 0
+        val rows = state.impactCurtainRows
+        val cols = state.impactCurtainCols
+        val g = 9.81f
+
+        for (c in state.impactSplash.curtains) {
+            if (!c.active) continue
+            val ageNorm = (c.age / c.duration.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+            val fadeIn = (ageNorm * 8.0f).coerceIn(0f, 1f)
+            val fadeOut = (1f - ((ageNorm - 0.58f) / 0.42f).coerceIn(0f, 1f))
+            val alpha = (fadeIn * fadeOut * (0.68f + c.energy * 0.30f)).coerceIn(0f, 1f)
+            if (alpha <= 0.015f) continue
+
+            val tTip = minOf(c.age, c.duration * 0.94f)
+            val isCurvedObstacle = c.arcRadius > 0.05f
+            val halfSpan = c.spanWidth * 0.5f * (0.76f + 0.42f * ageNorm)
+            // Center of curvature sits `arcRadius` behind the rock contact point along `-out`
+            val arcCenterX = c.x - c.outX * c.arcRadius
+            val arcCenterZ = c.z - c.outZ * c.arcRadius
+            val wrapHalfAngle = if (c.sourceKind == com.example.engine.physics.SplashSourceKind.PILING) 1.22f else 0.94f
+
+            for (r in 0 until rows) {
+                val v = r.toFloat() / (rows - 1).toFloat()
+                val vSigned = v * 2f - 1f
+                // Parabolic crown arch across burst width so center rises highest and wings wrap down the rock flanks
+                val crownArch = (1f - 0.42f * vSigned * vSigned).coerceAtLeast(0.38f)
+                val ripplePhase = v * 7.5f - state.simTime * 6.5f + c.x * 0.35f
+                val fingerMod = 1.0f + 0.12f * sin(ripplePhase)
+
+                val theta = vSigned * wrapHalfAngle
+                val cosT = cos(theta)
+                val sinT = sin(theta)
+                val radX = c.outX * cosT + c.tanX * sinT
+                val radZ = c.outZ * cosT + c.tanZ * sinT
+
+                for (col in 0 until cols) {
+                    val u = col.toFloat() / (cols - 1).toFloat()
+                    // Exact ballistic projectile kinematics from rock waterline root (u=0) to airborne crest (u=1)
+                    val tFluid = u * tTip
+                    val vyEff = c.launchVy * crownArch * (1f + (fingerMod - 1f) * u)
+                    val yBallistic = (vyEff * tFluid - 0.5f * g * tFluid * tFluid).coerceAtLeast(0f)
+                    val windDrift = tFluid * tFluid * 0.45f
+
+                    val vxPos: Float
+                    val vzPos: Float
+                    if (isCurvedObstacle) {
+                        // Compact 3D horseshoe hugging the rock flank and bulging outward with billowing whitewater volume
+                        val radialFlare = c.launchHoriz * tFluid * (0.52f + 0.34f * crownArch) +
+                            0.18f * sin(u * 3.14159f) * crownArch
+                        val rTotal = c.arcRadius + radialFlare
+                        vxPos = arcCenterX + radX * rTotal + windX * windDrift
+                        vzPos = arcCenterZ + radZ * rTotal + windZ * windDrift
+                    } else {
+                        val outDist = c.launchHoriz * tFluid * (0.72f + 0.36f * crownArch)
+                        val lateralOff = vSigned * halfSpan * (0.65f + 0.60f * u)
+                        vxPos = c.x + c.outX * outDist + c.tanX * lateralOff + windX * windDrift
+                        vzPos = c.z + c.outZ * outDist + c.tanZ * lateralOff + windZ * windDrift
+                    }
+
+                    state.impactCurtainVertData[ptr++] = vxPos
+                    state.impactCurtainVertData[ptr++] = c.y + yBallistic
+                    state.impactCurtainVertData[ptr++] = vzPos
+                    state.impactCurtainVertData[ptr++] = u
+                    state.impactCurtainVertData[ptr++] = v
+                    state.impactCurtainVertData[ptr++] = alpha
+                    state.impactCurtainVertData[ptr++] = c.launchVy
+                    state.impactCurtainVertData[ptr++] = 2.0f       // layerId >= 2.0 selects Stage 1 impact burst shader path
+                    state.impactCurtainVertData[ptr++] = ageNorm    // drives ragged rim erosion as burst dissolves into mist
+                }
+            }
+            activeSlots++
+        }
+        if (activeSlots == 0) return
+
+        val spraySheetProg = state.spraySheetProg
+        GLES30.glDepthMask(false)
+        GLES30.glUseProgram(spraySheetProg)
+        GLES30.glUniformMatrix4fv(state.uLoc(spraySheetProg, "uViewProj"), 1, false, state.camera.viewProjMatrix, 0)
+        GLES30.glUniform3fv(state.uLoc(spraySheetProg, "uCamPos"), 1, state.camera.camPos, 0)
+        GLES30.glUniform3fv(state.uLoc(spraySheetProg, "uSunDir"), 1, sunDir, 0)
+        GLES30.glUniform1f(state.uLoc(spraySheetProg, "uStormFactor"), stormFactor)
+        GLES30.glUniform1f(state.uLoc(spraySheetProg, "uTime"), state.simTime)
+        GLES30.glUniform1i(state.uLoc(spraySheetProg, "uHasDepth"), if (hasDepth) 1 else 0)
+        GLES30.glUniform2f(state.uLoc(spraySheetProg, "uInvViewport"), 1f / targetWidth.coerceAtLeast(1), 1f / targetHeight.coerceAtLeast(1))
+        GLES30.glUniform2f(state.uLoc(spraySheetProg, "uNearFar"), state.camera.nearPlane, state.camera.farPlane)
+        if (hasDepth) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.targets.sceneDepthTex)
+            GLES30.glUniform1i(state.uLoc(spraySheetProg, "uSceneDepthTex"), 0)
+        }
+
+        state.impactCurtainVertBuffer.clear()
+        state.impactCurtainVertBuffer.put(state.impactCurtainVertData, 0, ptr)
+        state.impactCurtainVertBuffer.position(0)
+        GLES30.glBindVertexArray(state.impactCurtainVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, state.impactCurtainVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, ptr * 4, state.impactCurtainVertBuffer)
+        GLES30.glDrawElements(
+            GLES30.GL_TRIANGLES,
+            activeSlots * state.impactCurtainIndexCountPerSlot,
+            GLES30.GL_UNSIGNED_SHORT,
+            0
+        )
+        GLES30.glBindVertexArray(0)
+        GLES30.glDepthMask(true)
     }
 
     fun drawVolumetricSprayAndBubbles(

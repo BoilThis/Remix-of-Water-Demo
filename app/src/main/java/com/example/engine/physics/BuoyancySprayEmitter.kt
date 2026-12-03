@@ -3,8 +3,14 @@ package com.example.engine.physics
 import com.example.engine.model.SimulationParams
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 internal class BuoyancySprayEmitter {
+
+    companion object {
+        private const val GRAVITY = 9.81f
+        private const val MAX_SPLASHDOWN_RIPPLES_PER_STEP = 3
+    }
 
     val particles = Array(BuoyancySolver.MAX_SPRAY) { SprayParticle() }
     private var cursor = 0
@@ -153,6 +159,71 @@ internal class BuoyancySprayEmitter {
             d.size = 0.14f + nextRand() * 0.12f
             d.isBubble = false
             d.isDroplet = true
+            d.diameterMm = 3.8f
+            d.canSplashdown = true
+        }
+    }
+
+    /**
+     * Emits Stage 2 heavy ballistic droplets (`d ~ 4mm`, re-entry splashdown ripples enabled)
+     * and Stage 3 fine wind-sheared backlit mist (`d ~ 0.22mm`) driven strictly by the physical
+     * impact launch velocities `(launchVy, launchHoriz)`.
+     */
+    fun emitImpactSprayStages(
+        x: Float,
+        y: Float,
+        z: Float,
+        outX: Float,
+        outZ: Float,
+        launchVy: Float,
+        launchHoriz: Float,
+        spanWidth: Float,
+        dropletCount: Int,
+        mistCount: Int
+    ) {
+        val tanX = -outZ
+        val tanZ = outX
+        val halfSpan = spanWidth * 0.5f
+
+        // Stage 2: Heavy ballistic water droplet streaks (d ~ 3.5..4.8 mm)
+        for (i in 0 until dropletCount) {
+            val d = nextSlot()
+            val spanOff = (nextRand() - 0.5f) * 2f * halfSpan
+            val fanSpread = (nextRand() - 0.5f) * 1.15f
+            val speedJitter = 0.72f + nextRand() * 0.58f
+            d.x = x + tanX * spanOff + outX * (nextRand() * 0.18f)
+            d.y = y + 0.06f + nextRand() * 0.20f
+            d.z = z + tanZ * spanOff + outZ * (nextRand() * 0.18f)
+            d.vx = (outX * launchHoriz + tanX * (launchHoriz * fanSpread * 0.55f)) * speedJitter
+            d.vy = launchVy * (0.78f + nextRand() * 0.46f)
+            d.vz = (outZ * launchHoriz + tanZ * (launchHoriz * fanSpread * 0.55f)) * speedJitter
+            d.maxLife = ((2f * d.vy / GRAVITY) * 1.25f).coerceIn(0.35f, 2.2f)
+            d.life = d.maxLife
+            d.size = (0.11f + nextRand() * 0.11f) * (0.85f + (launchVy / 6.5f).coerceAtMost(0.6f))
+            d.isBubble = false
+            d.isDroplet = true
+            d.diameterMm = 3.5f + nextRand() * 1.3f
+            d.canSplashdown = true
+        }
+
+        // Stage 3: Fine atomized backlit mist (d ~ 0.18..0.32 mm -> shears rapidly with live wind!)
+        for (i in 0 until mistCount) {
+            val m = nextSlot()
+            val spanOff = (nextRand() - 0.5f) * 2f * halfSpan * 1.15f
+            val fanSpread = (nextRand() - 0.5f) * 1.35f
+            m.x = x + tanX * spanOff + outX * (nextRand() * 0.25f)
+            m.y = y + 0.10f + nextRand() * 0.28f
+            m.z = z + tanZ * spanOff + outZ * (nextRand() * 0.25f)
+            m.vx = (outX * launchHoriz * 0.65f + tanX * (launchHoriz * fanSpread * 0.45f)) * (0.75f + nextRand() * 0.45f)
+            m.vy = launchVy * (0.58f + nextRand() * 0.42f)
+            m.vz = (outZ * launchHoriz * 0.65f + tanZ * (launchHoriz * fanSpread * 0.45f)) * (0.75f + nextRand() * 0.45f)
+            m.maxLife = (0.65f + launchVy * 0.16f + nextRand() * 0.55f).coerceIn(0.65f, 2.4f)
+            m.life = m.maxLife
+            m.size = (0.26f + nextRand() * 0.28f) * (0.85f + (launchVy / 6.0f).coerceAtMost(0.85f))
+            m.isBubble = false
+            m.isDroplet = false
+            m.diameterMm = 0.18f + nextRand() * 0.14f
+            m.canSplashdown = false
         }
     }
 
@@ -246,41 +317,64 @@ internal class BuoyancySprayEmitter {
         simTime: Float,
         windDirX: Float,
         windDirZ: Float,
-        windSpeed: Float
+        windSpeed: Float,
+        params: SimulationParams? = null,
+        surface: WaterSurfaceField? = null
     ) {
-        val windX = windDirX * windSpeed * 0.032f
-        val windZ = windDirZ * windSpeed * 0.032f
+        val safeDt = dt.coerceIn(0f, 0.05f)
+        if (safeDt <= 0f) return
+        val windVx = windDirX * windSpeed * 0.65f
+        val windVz = windDirZ * windSpeed * 0.65f
+        var splashdownRipplesThisStep = 0
+
         for (p in particles) {
             if (p.life <= 0f) continue
-            p.life -= dt
+            p.life -= safeDt
             if (p.isBubble) {
-                p.vy += (1.15f - p.vy) * (dt * 2.4f).coerceAtMost(1f)
-                p.vx += sin(simTime * 5.0f + p.z * 2.1f) * 0.35f * dt
-                p.vz += cos(simTime * 4.5f + p.x * 2.1f) * 0.35f * dt
-                p.x += p.vx * dt
-                p.y += p.vy * dt
-                p.z += p.vz * dt
+                p.vy += (1.15f - p.vy) * (safeDt * 2.4f).coerceAtMost(1f)
+                p.vx += sin(simTime * 5.0f + p.z * 2.1f) * 0.35f * safeDt
+                p.vz += cos(simTime * 4.5f + p.x * 2.1f) * 0.35f * safeDt
+                p.x += p.vx * safeDt
+                p.y += p.vy * safeDt
+                p.z += p.vz * safeDt
                 if (p.y > -0.04f) p.life = 0f
-            } else if (p.isDroplet) {
-                // Crisp water droplet clusters follow snappier ballistic arcs with lighter air drag
-                p.vy -= 8.8f * dt
-                val drag = (1f - 0.72f * dt).coerceAtLeast(0.45f)
-                p.vx = p.vx * drag + windX * dt * 2.2f
-                p.vz = p.vz * drag + windZ * dt * 2.2f
-                p.x += p.vx * dt
-                p.y += p.vy * dt
-                p.z += p.vz * dt
-                if (p.y < -1.45f && p.vy < 0f) p.life = 0f
             } else {
-                // Billowing V-wing mist clouds hang airily and shear smoothly downwind
-                p.vy -= 5.2f * dt
-                val drag = (1f - 1.45f * dt).coerceAtLeast(0.30f)
-                p.vx = p.vx * drag + windX * dt * 4.4f
-                p.vz = p.vz * drag + windZ * dt * 4.4f
-                p.x += p.vx * dt
-                p.y += p.vy * dt
-                p.z += p.vz * dt
-                if (p.y < -1.45f && p.vy < 0f) p.life = 0f
+                // Diameter-dependent quadratic aerodynamic drag against live wind vector:
+                //   a_drag = -(3 * Cd * rho_air / (4 * rho_water * d)) * |v_rel| * v_rel
+                // Heavy 4mm droplets fly ballistically under -9.81 m/s^2 gravity; 0.2mm mist shears with wind!
+                val dMeters = (if (p.diameterMm > 0.05f) p.diameterMm else if (p.isDroplet) 3.8f else 0.25f) * 0.001f
+                val kAero = (0.45f * 1.225f) / (1000f * dMeters)
+                val relVx = p.vx - windVx
+                val relVy = p.vy
+                val relVz = p.vz - windVz
+                val relSpeed = sqrt(relVx * relVx + relVy * relVy + relVz * relVz)
+                // Semi-implicit drag damping guarantees unconditional stability even for ultra-fine 0.18mm mist
+                val dragFactor = 1f / (1f + kAero * relSpeed * safeDt)
+                val grav = if (p.isDroplet) GRAVITY else (GRAVITY * 0.62f)
+
+                p.vx = windVx + relVx * dragFactor
+                p.vz = windVz + relVz * dragFactor
+                p.vy = (p.vy - grav * safeDt) * dragFactor
+
+                p.x += p.vx * safeDt
+                p.y += p.vy * safeDt
+                p.z += p.vz * safeDt
+
+                // Detect heavy ballistic droplet re-entry onto the water surface -> trigger landing ripples & foam
+                if (p.canSplashdown && p.vy < -1.1f && p.y <= 0.65f && surface != null && params != null) {
+                    val waterY = surface.sampleWater(p.x, p.z, simTime, params).height
+                    if (p.y <= waterY) {
+                        if (splashdownRipplesThisStep < MAX_SPLASHDOWN_RIPPLES_PER_STEP) {
+                            val amp = ((-p.vy) * 0.018f).coerceIn(0.025f, 0.11f)
+                            surface.injectRipple(p.x, p.z, simTime, amplitude = amp)
+                            surface.foamField.stampFoam(p.x, p.z, amount = (amp * 3.2f).coerceIn(0.14f, 0.48f), radiusMeters = 0.42f)
+                            splashdownRipplesThisStep++
+                        }
+                        p.life = 0f
+                    }
+                } else if (p.y < -1.45f && p.vy < 0f) {
+                    p.life = 0f
+                }
             }
         }
     }

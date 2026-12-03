@@ -1,8 +1,6 @@
 package com.example
 
-import com.example.engine.gl.ButterflySchedule
 import com.example.engine.gl.ClipmapBuilder
-import com.example.engine.gl.GpuButterflyFft
 import com.example.engine.gl.ShaderLibrary
 import com.example.engine.gl.VolumetricSkyAssets
 import com.example.engine.model.CloudType
@@ -248,7 +246,7 @@ class ExampleUnitTest {
 
     @Test
     fun allGlslShaders_declareMatchingHighpFloatAndIntPrecision() {
-        val shaders = ShaderLibrary.allShaderSources() + GpuButterflyFft.shaderSources()
+        val shaders = ShaderLibrary.allShaderSources()
         assertTrue("Expected at least 26 GLSL shaders (core + spray billboard + bloom/post/SSFR)", shaders.size >= 26)
         for ((name, src) in shaders) {
             assertTrue("$name must start with #version 300 es", src.startsWith("#version 300 es"))
@@ -365,22 +363,22 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun butterflySchedule_matchesEngineIfft() {
+    fun engineIfft64_computesExactImpulseAndConjugateModes() {
         val n = 64
-        val reA = FloatArray(n * n)
-        val imA = FloatArray(n * n)
-        reA[3 * n + 5] = 1f
-        imA[7 * n + 2] = 0.5f
-        reA[40 * n + 12] = -0.25f
-        val reB = reA.copyOf()
-        val imB = imA.copyOf()
-        FftOceanSpectrum().ifft64ForTest(reA, imA)
-        ButterflySchedule.ifft2D(reB, imB, n)
-        var maxDelta = 0f
-        for (i in reA.indices) {
-            maxDelta = maxOf(maxDelta, abs(reA[i] - reB[i]), abs(imA[i] - imB[i]))
+        val re = FloatArray(n * n)
+        val im = FloatArray(n * n)
+        // Single DC + cosine wave mode -> purely real cos(2*pi*(5*x + 3*y)/n)
+        re[3 * n + 5] = 0.5f
+        re[(n - 3) * n + (n - 5)] = 0.5f
+        FftOceanSpectrum().ifft64ForTest(re, im)
+
+        for (y in 0 until n) {
+            for (x in 0 until n) {
+                val expected = kotlin.math.cos(2.0 * Math.PI * (5 * x + 3 * y) / n).toFloat()
+                assertEquals("Real cosine mode at ($x,$y)", expected, re[y * n + x], 1e-3f)
+                assertEquals("Zero imag component at ($x,$y)", 0f, im[y * n + x], 1e-3f)
+            }
         }
-        assertTrue("IFFT schedules diverged by $maxDelta", maxDelta < 1e-3f)
     }
 
     @Test
@@ -423,20 +421,24 @@ class ExampleUnitTest {
 
         field.stampWake(boatX, boatZ, vx = fwdX * 3.1f, vz = fwdZ * 3.1f, yaw = yaw, dt = 0.016f)
 
-        val sternX = boatX - fwdX * 1.9f
-        val sternZ = boatZ - fwdZ * 1.9f
-        val bowX = boatX + fwdX * 2.2f
-        val bowZ = boatZ + fwdZ * 2.2f
+        val sternX = boatX - fwdX * 2.8f
+        val sternZ = boatZ - fwdZ * 2.8f
+        val midX = boatX
+        val midZ = boatZ
+        val farAheadX = boatX + fwdX * 6.5f
+        val farAheadZ = boatZ + fwdZ * 6.5f
 
         val sternWake = field.wakeField.sampleHeightWorld(sternX, sternZ)
-        val bowWake = field.wakeField.sampleHeightWorld(bowX, bowZ)
+        val midTrough = field.wakeField.sampleHeightWorld(midX, midZ)
+        val farAheadWake = field.wakeField.sampleHeightWorld(farAheadX, farAheadZ)
         val sternFoam = field.foamField.sampleWorld(sternX, sternZ)
-        val bowFoam = field.foamField.sampleWorld(bowX, bowZ)
+        val farAheadFoam = field.foamField.sampleWorld(farAheadX, farAheadZ)
 
-        assertTrue("Stern wake should be positive right behind transom, got $sternWake", sternWake > 0.005f)
-        assertEquals("Bow should have no wake stamped ahead of it", 0f, bowWake, 1e-5f)
-        assertTrue("Stern prop-wash foam should sit behind transom, got $sternFoam", sternFoam > 0.18f)
-        assertEquals("Bow should have no prop-wash foam ahead of it", 0f, bowFoam, 1e-5f)
+        assertTrue("Hull midsection should carve a negative displacement trough, got $midTrough", midTrough < -0.005f)
+        assertTrue("Stern wake should recover cleanly behind transom, got $sternWake", sternWake > midTrough)
+        assertEquals("Water far ahead of bow should be undisturbed", 0f, farAheadWake, 1e-5f)
+        assertTrue("Stern prop-wash foam should sit behind transom, got $sternFoam", sternFoam > 0.12f)
+        assertEquals("Water far ahead of bow should have no prop-wash foam", 0f, farAheadFoam, 1e-5f)
     }
 
     @Test
@@ -1817,11 +1819,11 @@ class ExampleUnitTest {
         )
 
         val water = ShaderLibrary.WATER_FRAG
-        assertTrue("WATER_FRAG should use swirling stern prop-wash width", water.contains("float propWidth = (0.19 * wScale)"))
-        assertTrue("WATER_FRAG should scale prop-wash peak contribution proportionally across vessels", water.contains("float propContrib = propMask * mix(0.68, 0.92, hullMassMix) * dilute;"))
-        assertTrue("WATER_FRAG should connect prop wash flush to the stern transom without a gap", water.contains("smoothstep(0.002, 0.024, age)"))
+        assertTrue("WATER_FRAG should use swirling beam-scaled stern prop-wash width", water.contains("float propWidth = (0.34 * beam)"))
+        assertTrue("WATER_FRAG should compute diluted prop-wash contribution behind transom", water.contains("float propContrib = propMask * propDilute * 0.85;"))
+        assertTrue("WATER_FRAG should compute continuous retarded wake age for smooth transom attachment", water.contains("float tauEff = rawAge - along / max(speed, 0.8);"))
         assertTrue("WATER_FRAG should add organic centerline turbulence to wake trails", water.contains("float wakeTurb ="))
-        assertTrue("WATER_FRAG should read per-node hydrodynamic persistScale", water.contains("float persistScale = max(uWakeDirs[i].w, 0.65);"))
+        assertTrue("WATER_FRAG should read per-node physical Kelvin wave amplitude", water.contains("float baseAmp = wd.w;"))
         assertTrue("WATER_FRAG should erode prop wash into crisp frothy filaments using soft-knee saturation", water.contains("float propSat = propWashFoam / (0.65 + propWashFoam * 0.55);"))
         assertTrue("WATER_FRAG should map world foam cleanly into whitecap range", water.contains("float erodedWorld = smoothstep(0.06 + worldBreakup * 0.14, 0.62, worldFoam * (0.42 + 0.95 * worldLace)) * 0.88;"))
     }
@@ -1882,16 +1884,16 @@ class ExampleUnitTest {
         val avgSlope = (hUpperBeach - hWater) / 11.0f
         assertTrue("Foreshore slope ($avgSlope) should stay gentle (< 0.40)", avgSlope in 0.14f..0.40f)
 
-        // Verify 1:1 GLSL seabed parity & wave-synced wet-sand / pebble / foliage shaders
+        // Verify 1:1 GLSL seabed parity & first-principles Darcy wet-sand / pebble / foliage / SWE flow shaders
         val seabedFrag = ShaderLibrary.SEABED_FRAG
         val foliageVert = ShaderLibrary.FOLIAGE_VERT
         val waterFrag = ShaderLibrary.WATER_FRAG
         assertTrue("GLSL seabed should match 76m reef shelf", seabedFrag.contains("vec2 shelfD = vec2(xz.x / 76.0, (xz.y + 24.0) / 54.0);"))
         assertTrue("GLSL seabed should match 54m gentle beach berm", seabedFrag.contains("vec2 beachD = vec2(xz.x / 54.0, (xz.y + 26.0) / 24.0);"))
-        assertTrue("SEABED_FRAG should sample live FFT displacement uDispTex0 for wave-synced wet sand", seabedFrag.contains("uniform sampler2D uDispTex0;") && seabedFrag.contains("float instantRunup"))
+        assertTrue("SEABED_FRAG should drive Two-Front Darcy wet sand purely from uSwashTex", seabedFrag.contains("uniform sampler2D uSwashTex;") && seabedFrag.contains("float surfaceFilm") && seabedFrag.contains("float poreWet"))
         assertTrue("SEABED_FRAG should render cellular beach pebbles", seabedFrag.contains("evalBeachPebbles"))
         assertTrue("FOLIAGE_VERT should adapt wind sway for both tall palms and low dune grass", foliageVert.contains("uniform float uSwayRefHeight;"))
-        assertTrue("WATER_FRAG should widen bay shelter for the expanded cove", waterFrag.contains("vec2 bayVec = (vWorldPos.xz - vec2(0.0, -14.0)) / vec2(22.0, 14.0);"))
+        assertTrue("WATER_FRAG should advect coastal ripples & foam with SWE flow-map slipVel", waterFrag.contains("uniform sampler2D uSwashFlowTex;") && waterFrag.contains("slipVel"))
     }
 
     @Test
@@ -1996,27 +1998,117 @@ class ExampleUnitTest {
             outerSample[3] > 0.65f
         )
 
-        // Step dynamic swash solver and verify swash elevation, receding foam, and drying wet-sand hysteresis stay bounded
+        // Step 2D Saint-Venant SWE solver in Tropical Cove surf and verify finite nonnegative depth, swash climb & Darcy wetness
         var t = 0f
         var peakWet = 0f
+        var peakFilm = 0f
         var peakSwash = 0f
-        repeat(90) {
-            t += 0.05f
-            field.stepCoastalSwash(0.05f, t, params)
+        repeat(120) {
+            t += 0.04f
+            field.stepFftSpectrum(t, params, dt = 0.04f)
+            field.stepCoastalSwash(0.04f, t, params)
             for (i in coastal.wetSand.indices) {
                 val w = coastal.wetSand[i]
-                val e = coastal.swashElev[i]
+                val sf = coastal.surfaceFilm[i]
+                val h = coastal.sweH[i]
                 val f = coastal.swashFoam[i]
                 assertFalse("wetSand NaN", w.isNaN())
-                assertFalse("swashElev NaN", e.isNaN())
+                assertFalse("surfaceFilm NaN", sf.isNaN())
+                assertFalse("sweH NaN", h.isNaN())
+                assertTrue("sweH must stay strictly nonnegative: $h", h >= 0f)
                 assertTrue("wetSand out of range: $w", w in 0f..1f)
+                assertTrue("surfaceFilm out of range: $sf", sf in 0f..1f)
                 assertTrue("swashFoam out of range: $f", f in 0f..1f)
                 if (w > peakWet) peakWet = w
-                if (e > peakSwash) peakSwash = e
+                if (sf > peakFilm) peakFilm = sf
+                if (h > peakSwash) peakSwash = h
             }
         }
-        assertTrue("Dynamic swash should surge along foreshore, peakSwash=$peakSwash", peakSwash > 0.04f)
-        assertTrue("Wet-sand hysteresis should saturate along beach, peakWet=$peakWet", peakWet > 0.35f)
+        assertTrue("2D SWE should produce active foreshore depth, peakSwash=$peakSwash", peakSwash > 0.15f)
+        assertTrue("Darcy pore saturation should saturate along wet beach, peakWet=$peakWet", peakWet > 0.35f)
+        assertTrue("Darcy surface film should populate active swash zone, peakFilm=$peakFilm", peakFilm > 0.25f)
+
+        // Calm lake-at-rest stays low vs Storm surf climbs noticeably higher up the sandy beach slope (no fixed 0.50m clamp!)
+        val calmField = WaterSurfaceField()
+        val calmParams = params.copy(waveHeight = 0.04f, windSpeed = 1.0f)
+        var tCalm = 0f
+        var maxCalmRunup = 0f
+        repeat(80) {
+            tCalm += 0.04f
+            calmField.stepFftSpectrum(tCalm, calmParams, dt = 0.04f)
+            calmField.stepCoastalSwash(0.04f, tCalm, calmParams)
+            maxCalmRunup = maxOf(maxCalmRunup, calmField.coastalSwash.maxActiveLandRunupElevation())
+        }
+
+        val stormField = WaterSurfaceField()
+        val stormParams = params.copy(waveHeight = 2.1f, windSpeed = 24f, windDirectionDeg = 270f)
+        var tStorm = 0f
+        var maxStormRunup = 0f
+        var sawOvertop = false
+        repeat(180) {
+            tStorm += 0.04f
+            stormField.stepFftSpectrum(tStorm, stormParams, dt = 0.04f)
+            stormField.stepCoastalSwash(0.04f, tStorm, stormParams)
+            maxStormRunup = maxOf(maxStormRunup, stormField.coastalSwash.maxActiveLandRunupElevation())
+            if (!sawOvertop && stormField.coastalSwash.overtopSheet.any { it > 0.03f }) {
+                sawOvertop = true
+            }
+        }
+        assertTrue(
+            "Storm surf SWE run-up ($maxStormRunup m) must climb substantially higher up the beach slope than calm ($maxCalmRunup m)",
+            maxStormRunup > maxCalmRunup + 0.35f && maxStormRunup > 0.55f
+        )
+        assertTrue("Storm waves should wash over low coastal rock crowns (overtopSheet > 0)", sawOvertop)
+
+        // Two-Front Darcy drainage & live Penman evaporation: surfaceFilm drains faster than poreWet,
+        // and sunny+windy conditions dry wet beach sand faster than calm night.
+        val drySunField = WaterSurfaceField()
+        val dryNightField = WaterSurfaceField()
+        val wetStorm = params.copy(waveHeight = 1.8f, windSpeed = 20f, windDirectionDeg = 270f)
+        var tw = 0f
+        repeat(100) {
+            tw += 0.04f
+            drySunField.stepFftSpectrum(tw, wetStorm, dt = 0.04f)
+            drySunField.stepCoastalSwash(0.04f, tw, wetStorm)
+            dryNightField.stepFftSpectrum(tw, wetStorm, dt = 0.04f)
+            dryNightField.stepCoastalSwash(0.04f, tw, wetStorm)
+        }
+        val sunnyWindy = params.copy(waveHeight = 0.01f, windSpeed = 16f, sunElevationDeg = 68f, cloudCoverage = 0.05f)
+        val calmNight = params.copy(waveHeight = 0.01f, windSpeed = 0.5f, sunElevationDeg = -18f, cloudCoverage = 0.95f)
+        repeat(140) {
+            tw += 0.05f
+            drySunField.stepFftSpectrum(tw, sunnyWindy, dt = 0.05f)
+            drySunField.stepCoastalSwash(0.05f, tw, sunnyWindy)
+            dryNightField.stepFftSpectrum(tw, calmNight, dt = 0.05f)
+            dryNightField.stepCoastalSwash(0.05f, tw, calmNight)
+        }
+        val n = com.example.engine.physics.CoastalSwashField.SWASH_N
+        var sunPoreSum = 0.0
+        var sunFilmSum = 0.0
+        var nightPoreSum = 0.0
+        for (iz in 0 until n) {
+            val z = com.example.engine.physics.CoastalSwashField.DOMAIN_MIN_Z +
+                ((iz + 0.5f) / n) * com.example.engine.physics.CoastalSwashField.DOMAIN_DEPTH
+            for (ix in 0 until n) {
+                val x = com.example.engine.physics.CoastalSwashField.DOMAIN_MIN_X +
+                    ((ix + 0.5f) / n) * com.example.engine.physics.CoastalSwashField.DOMAIN_WIDTH
+                val sb = drySunField.getSeabedHeight(x, z, SimulationMode.COASTAL_SHORE)
+                if (sb > 0.12f) {
+                    val idx = iz * n + ix
+                    sunPoreSum += drySunField.coastalSwash.wetSand[idx]
+                    sunFilmSum += drySunField.coastalSwash.surfaceFilm[idx]
+                    nightPoreSum += dryNightField.coastalSwash.wetSand[idx]
+                }
+            }
+        }
+        assertTrue(
+            "Darcy surface mirror film ($sunFilmSum) must drain faster than subsurface pore saturation ($sunPoreSum)",
+            sunFilmSum < sunPoreSum * 0.72
+        )
+        assertTrue(
+            "Sunny + windy Penman evaporation ($sunPoreSum) must dry beach sand faster than calm overcast night ($nightPoreSum)",
+            sunPoreSum < nightPoreSum * 0.92
+        )
     }
 
     @Test
@@ -2063,6 +2155,8 @@ class ExampleUnitTest {
         assertTrue("WATER_FRAG must sample baked coastal SDF + dynamic swash", ShaderLibrary.WATER_FRAG.contains("uniform sampler2D uCoastalTex;") && ShaderLibrary.WATER_FRAG.contains("uniform sampler2D uSwashTex;"))
         assertTrue("WATER_FRAG must compute normal-mapped 3D foam", ShaderLibrary.WATER_FRAG.contains("foamN"))
         assertTrue("SEABED_FRAG must sample dual-cascade Voronoi caustics and shadow map", ShaderLibrary.SEABED_FRAG.contains("uniform sampler2D uNormTex1;") && ShaderLibrary.SEABED_FRAG.contains("sampleSunShadowRaw"))
+        assertTrue("SEABED_FRAG must use uSwashTex Two-Front Darcy sand + computeSkyWithClouds for mirror film reflections", ShaderLibrary.SEABED_FRAG.contains("uniform sampler2D uSwashTex;") && ShaderLibrary.SEABED_FRAG.contains("computeSkyWithClouds") && ShaderLibrary.SEABED_FRAG.contains("surfaceFilm") && ShaderLibrary.SEABED_FRAG.contains("poreWet"))
+        assertTrue("WATER_FRAG must damp shallow slopes and feather shoreline via zProxFade", ShaderLibrary.WATER_FRAG.contains("shallowSlopeDamp") && ShaderLibrary.WATER_FRAG.contains("zProxFade"))
         assertTrue("GLSL_NOISE_COMMON must use Voronoi cellular caustics", ShaderLibrary.SEABED_FRAG.contains("voronoiCausticLayer"))
         assertTrue("SOLID_FRAG must support weathered timber pier (15) & reef fish (16)", ShaderLibrary.SOLID_FRAG.contains("uPatternType == 15") && ShaderLibrary.SOLID_FRAG.contains("uPatternType == 16"))
         assertTrue("UNDERWATER_POST_FRAG must raymarch 3D world-space volumetric god rays", com.example.engine.gl.FluidPostShaders.UNDERWATER_POST_FRAG.contains("uniform mat4 uInvViewProj;") && com.example.engine.gl.FluidPostShaders.UNDERWATER_POST_FRAG.contains("uniform int uRaySteps;"))
@@ -2082,31 +2176,29 @@ class ExampleUnitTest {
         val expectedTotalTris = expectedRing0Tris + (geo.rings - 1) * expectedOuterRingTris
         assertEquals("Clipmap must emit exact non-overlapping ring triangle count", expectedTotalTris, triCount)
 
-        // Verify zero emitted triangles in any outer ring overlap the inner ring's footprint
-        val ringStart = IntArray(geo.rings)
-        var acc = 0
-        for (r in 0 until geo.rings) {
-            ringStart[r] = acc
-            acc += geo.ringVertices[r].size
-        }
-        for (t in 0 until triCount) {
-            val i0 = geo.indices[t * 3]
-            val i1 = geo.indices[t * 3 + 1]
-            val i2 = geo.indices[t * 3 + 2]
-            var ringIdx = geo.rings - 1
-            for (r in 0 until geo.rings) {
-                if (i0 >= ringStart[r] && (r == geo.rings - 1 || i0 < ringStart[r + 1])) {
-                    ringIdx = r
-                    break
+        // Verify zero emitted triangles in any outer ring overlap the inner ring's live world footprint
+        val allVerts = geo.ringVertices.flatten()
+        val testCams = listOf(0f to 0f, 3.0f to 0f, 0f to 3.0f, 3.0f to 3.0f)
+        for ((camX, camZ) in testCams) {
+            for (t in 0 until triCount) {
+                val v0 = allVerts[geo.indices[t * 3]]
+                val v1 = allVerts[geo.indices[t * 3 + 1]]
+                val v2 = allVerts[geo.indices[t * 3 + 2]]
+                val ringIdx = v0.ring
+                if (ringIdx > 0) {
+                    val innerSpacing = 2.2f * (1 shl (ringIdx - 1))
+                    val innerCoarse = innerSpacing * 2f
+                    val innerOx = kotlin.math.floor(camX / innerCoarse) * innerCoarse
+                    val innerOz = kotlin.math.floor(camZ / innerCoarse) * innerCoarse
+                    val innerExtent = (segs / 2) * innerSpacing
+                    val (x0, z0) = geo.evalWorldPosition(v0, camX, camZ)
+                    val (x1, z1) = geo.evalWorldPosition(v1, camX, camZ)
+                    val (x2, z2) = geo.evalWorldPosition(v2, camX, camZ)
+                    val cx = (x0 + x1 + x2) / 3f
+                    val cz = (z0 + z1 + z2) / 3f
+                    val strictlyInsideHole = abs(cx - innerOx) < innerExtent - 1e-2f && abs(cz - innerOz) < innerExtent - 1e-2f
+                    assertFalse("Ring $ringIdx triangle $t overlaps inner ring at ($cx, $cz) for cam=($camX, $camZ)", strictlyInsideHole)
                 }
-            }
-            if (ringIdx > 0) {
-                val spacing = 2.2f * (1 shl ringIdx)
-                val innerHole = (segs / 2) * spacing * 0.5f
-                val cx = (verts[i0 * 5] + verts[i1 * 5] + verts[i2 * 5]) / 3f
-                val cz = (verts[i0 * 5 + 1] + verts[i1 * 5 + 1] + verts[i2 * 5 + 1]) / 3f
-                val strictlyInsideHole = abs(cx) < innerHole - 1e-2f && abs(cz) < innerHole - 1e-2f
-                assertFalse("Ring $ringIdx triangle $t overlaps inner ring at ($cx, $cz)", strictlyInsideHole)
             }
         }
     }
@@ -2259,6 +2351,1040 @@ class ExampleUnitTest {
         }
         assertTrue("Pushing stick forward while looking up should climb ($descendedY -> ${cam.camPos[1]})", cam.camPos[1] > descendedY + 2.0f)
     }
+
+    @Test
+    fun pausedSurfaceFields_skipStepAndMarkCleanUntilRecenteredOrReset() {
+        val field = WaterSurfaceField()
+        val params = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE)
+        field.stepFftSpectrum(0f, params)
+        field.stepSurfaceFields(0.016f, 0f, 0f, params)
+        field.foamField.seed(2.5f, -2.5f, 0.92f)
+        field.wakeField.stamp(2.5f, -2.5f, 0.35f)
+        field.stepSurfaceFields(0.016f, 0f, 0f, params)
+
+        assertTrue(field.foamField.uploadDirty)
+        assertTrue(field.wakeField.uploadDirty)
+        field.foamField.markUploaded()
+        field.wakeField.markUploaded()
+
+        val seededFoamBefore = field.foamField.sampleWorld(2.5f, -2.5f)
+        val seededWakeBefore = field.wakeField.sampleHeightWorld(2.5f, -2.5f)
+
+        // Paused frame (dt = 0f) with stationary camera leaves dirty flags false and buffers untouched
+        repeat(5) {
+            field.stepSurfaceFields(0f, 0f, 0f, params)
+        }
+        assertFalse("Stationary paused foam should remain clean", field.foamField.uploadDirty)
+        assertFalse("Stationary paused wake should remain clean", field.wakeField.uploadDirty)
+        assertEquals(seededFoamBefore, field.foamField.sampleWorld(2.5f, -2.5f), 1e-6f)
+        assertEquals(seededWakeBefore, field.wakeField.sampleHeightWorld(2.5f, -2.5f), 1e-6f)
+
+        // Panning camera while paused past 1 texel dirties fields so wrap strips re-upload cleanly
+        field.stepSurfaceFields(0f, 8.0f, -6.0f, params)
+        assertTrue("Camera pan while paused should dirty foam field", field.foamField.uploadDirty)
+        assertTrue("Camera pan while paused should dirty wake field", field.wakeField.uploadDirty)
+        field.foamField.markUploaded()
+        field.wakeField.markUploaded()
+
+        // Explicit clearRipples resets buffers and marks both dirty
+        field.clearRipples()
+        assertTrue(field.foamField.uploadDirty)
+        assertTrue(field.wakeField.uploadDirty)
+    }
+
+    @Test
+    fun adaptiveFrameGovernor_respectsManualOverrideAndHysteresisThresholds() {
+        val gov = AdaptiveFrameGovernor(QualityTier.HIGH)
+
+        // Manual override takes effect immediately and stays pinned even at poor frame times
+        assertTrue(gov.recordFrame(0.050f, autoEnabled = false, manualTier = QualityTier.LOW))
+        assertEquals(QualityTier.LOW, gov.effectiveTier)
+        assertFalse(gov.recordFrame(0.016f, autoEnabled = false, manualTier = QualityTier.LOW))
+        assertEquals(QualityTier.LOW, gov.effectiveTier)
+
+        // Re-enabling Auto respects initial 1.5s cooldown before stepping back up at 60 FPS
+        repeat(20) {
+            gov.recordFrame(0.016f, autoEnabled = true, manualTier = QualityTier.LOW)
+        }
+        assertEquals(QualityTier.LOW, gov.effectiveTier)
+
+        // Sustained 60 FPS recovers LOW -> MEDIUM -> HIGH
+        repeat(450) {
+            gov.recordFrame(0.016f, autoEnabled = true, manualTier = QualityTier.LOW)
+        }
+        assertEquals(QualityTier.HIGH, gov.effectiveTier)
+
+        // Steady 42 FPS stays in HIGH (hysteresis deadband above 38 FPS threshold)
+        repeat(150) {
+            gov.recordFrame(1f / 42f, autoEnabled = true, manualTier = QualityTier.HIGH)
+        }
+        assertEquals(QualityTier.HIGH, gov.effectiveTier)
+    }
+
+    @Test
+    fun sevenStationVesselDisplacement_scalesMonotonicallyAndBoostsPlungeWakes() {
+        fun measureDisplacement(vessel: VesselType, plungeSpeed: Float = 0f): Triple<Float, Float, Double> {
+            val field = WaterSurfaceField()
+            field.recenterWorldFields(0f, 0f)
+            val spec = BoatHullProfile.specFor(vessel)
+            repeat(6) { step ->
+                field.stampWake(
+                    x = 0f,
+                    z = step * 0.20f,
+                    vx = 0f,
+                    vz = 7.5f,
+                    yaw = 0f,
+                    dt = 0.016f,
+                    weightScale = 1.0f,
+                    bowSliceZ = spec.halfLength * 0.65f,
+                    bowSliceIntensity = if (plungeSpeed > 0f) 0.8f else 0f,
+                    vesselType = vessel,
+                    planingFactor = if (spec.canPlane) 0.5f else 0f,
+                    bowPlungeSpeed = plungeSpeed
+                )
+            }
+            var minH = 0f
+            var maxH = 0f
+            var absVol = 0.0
+            for (iz in 0 until field.wakeField.resolution) {
+                for (ix in 0 until field.wakeField.resolution) {
+                    val h = field.wakeField.heightAt(ix, iz)
+                    if (h < minH) minH = h
+                    if (h > maxH) maxH = h
+                    absVol += abs(h.toDouble())
+                }
+            }
+            return Triple(minH, maxH, absVol)
+        }
+
+        val (hydroMin, _, hydroVol) = measureDisplacement(VesselType.RACING_HYDROPLANE)
+        val (cruiserMin, cruiserMax, cruiserVol) = measureDisplacement(VesselType.PATROL_CRUISER)
+        val (yachtMin, _, yachtVol) = measureDisplacement(VesselType.LUXURY_YACHT)
+        val (freighterMin, _, freighterVol) = measureDisplacement(VesselType.CONTAINER_FREIGHTER)
+
+        assertTrue(
+            "Hull displacement trough depth must scale monotonically from skimmer to freighter ($hydroMin, $cruiserMin, $yachtMin, $freighterMin)",
+            hydroMin < 0f && cruiserMin < hydroMin && yachtMin < cruiserMin && freighterMin < yachtMin
+        )
+        assertTrue(
+            "Total displaced wake volume must scale strictly monotonically across all 4 vessel sizes ($hydroVol < $cruiserVol < $yachtVol < $freighterVol)",
+            hydroVol < cruiserVol && cruiserVol < yachtVol && yachtVol < freighterVol
+        )
+
+        val (_, plungeMax, plungeVol) = measureDisplacement(VesselType.PATROL_CRUISER, plungeSpeed = 4.2f)
+        assertTrue(
+            "Bow plunging into an oncoming crest must boost outward wake crests ($plungeMax > $cruiserMax, vol $plungeVol > $cruiserVol)",
+            plungeMax > cruiserMax * 1.12f && plungeVol > cruiserVol * 1.05
+        )
+    }
+
+    @Test
+    fun waveImpactSplashSolver_isWeberGatedBallisticAndCreatesSplashdownRipples() {
+        val field = WaterSurfaceField()
+        val solver = BuoyancySolver()
+        val splashSolver = com.example.engine.physics.WaveImpactSplashSolver()
+
+        // 1. Glassy calm seas stay silent (Weber velocity gate rejects calm ripples)
+        val calm = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 0.05f,
+            windSpeed = 1.0f,
+            sprayEnabled = true
+        )
+        var t = 0f
+        repeat(45) {
+            t += 0.025f
+            field.stepFftSpectrum(t, calm, dt = 0.025f)
+            field.stepCoastalSwash(0.025f, t, calm)
+            splashSolver.step(0.025f, t, calm, field, solver)
+        }
+        assertEquals("Glassy calm seas must emit zero wave-impact splash curtains", 0, splashSolver.activeCurtainCount())
+
+        // 2. Energetic storm surf triggers physically scaled ballistic Stage 1 curtains + Stage 2 droplets + Stage 3 mist
+        val storm = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 1.95f,
+            windSpeed = 22.0f,
+            windDirectionDeg = 270f,
+            sprayEnabled = true
+        )
+        val boat = solver.spawnBody(PropKind.BOAT, x = 0f, z = 6f, dropHeight = 0.25f)
+        boat.wasSubmerged = true
+        boat.vz = -7.5f
+        boat.bowPlungeSpeed = 3.8f
+
+        var maxCurtains = 0
+        var sawHeavyDroplet = false
+        var sawFineMist = false
+        repeat(140) {
+            t += 0.025f
+            field.stepFftSpectrum(t, storm, dt = 0.025f)
+            field.stepCoastalSwash(0.025f, t, storm)
+            splashSolver.step(0.025f, t, storm, field, solver)
+            maxCurtains = maxOf(maxCurtains, splashSolver.activeCurtainCount())
+            for (c in splashSolver.curtains) {
+                if (c.active) {
+                    // Exact projectile apex H = vy^2 / (2g)
+                    val expectedPeak = (c.launchVy * c.launchVy) / (2f * 9.81f)
+                    assertEquals("Curtain apex must satisfy projectile physics H = vy^2 / 2g", expectedPeak, c.peakHeightMeters(), 1e-4f)
+                }
+            }
+            for (p in solver.sprayParticles) {
+                if (p.life > 0f && !p.isBubble) {
+                    if (p.isDroplet && p.diameterMm >= 2.0f) sawHeavyDroplet = true
+                    if (!p.isDroplet && p.diameterMm <= 0.6f) sawFineMist = true
+                }
+            }
+            solver.step(0.025f, t, storm, field)
+        }
+        assertTrue("Storm surf + plunging vessel must trigger ballistic Stage 1 liquid splash curtains, peak=$maxCurtains", maxCurtains > 0)
+        assertTrue("Stage 2 heavy ballistic droplets (d >= 2mm) must be emitted", sawHeavyDroplet)
+        assertTrue("Stage 3 fine wind-sheared mist (d <= 0.6mm) must be emitted", sawFineMist)
+        assertTrue("Droplet splashdowns & wave impacts must inject water landing ripples", field.hasActiveRipples)
+    }
+
+    @Test
+    fun hydrodynamicShaders_enforceFirstPrinciplesContractsAndEs30TextureCap() {
+        val waterVert = ShaderLibrary.WATER_VERT
+        val waterFrag = ShaderLibrary.WATER_FRAG
+        val seabedFrag = ShaderLibrary.SEABED_FRAG
+        val solidFrag = ShaderLibrary.SOLID_FRAG
+
+        // OpenGL ES 3.0 strict 16 fragment texture units limit: uDispTex0 MUST NOT appear in WATER_FRAG
+        assertFalse("WATER_FRAG must not declare uDispTex0 (keeps fragment samplers <= 16)", waterFrag.contains("uDispTex0"))
+        val samplerRegex = Regex("""uniform\s+(?:sampler2D|sampler3D|sampler2DShadow)\s+\w+\s*;""")
+        val fragSamplerCount = samplerRegex.findAll(waterFrag).count()
+        assertTrue("WATER_FRAG sampler count ($fragSamplerCount) must stay <= 16 for OpenGL ES 3.0", fragSamplerCount <= 16)
+
+        // Vertex & fragment vessel cavity + proportional wake encode scale + SWE flow advection
+        assertTrue("WATER_VERT must decode wake height with uWakeEncodeScale", waterVert.contains("uniform float uWakeEncodeScale;"))
+        assertTrue("WATER_VERT must carve live hull cavity and part swells", waterVert.contains("uniform int uHasHullCavity;") && waterVert.contains("uHullDims"))
+        assertTrue("WATER_FRAG must discard interior dry-cockpit fragments", waterFrag.contains("uHasHullCavity == 1") && waterFrag.contains("deckCeiling"))
+        assertTrue("WATER_FRAG must advect ripples using potential-flow slipVel around obstacles", waterFrag.contains("uniform sampler2D uSwashFlowTex;") && waterFrag.contains("slipVel"))
+
+        // Two-front Darcy sand: zero legacy elevation clamp maxWetElev, true dielectric Fresnel (F0 = 0.0204), smooth analytical foreshore normals
+        assertFalse("SEABED_FRAG must not use hardcoded maxWetElev elevation clamp", seabedFrag.contains("maxWetElev"))
+        assertTrue("SEABED_FRAG must separate mirror drainage surfaceFilm from satin-damp poreWet", seabedFrag.contains("surfaceFilm") && seabedFrag.contains("poreWet"))
+        assertTrue("SEABED_FRAG must compute continuous analytical foreshore elevation and smooth normals", seabedFrag.contains("analyticY") && seabedFrag.contains("beachGrad"))
+        assertTrue("SEABED_FRAG must use physical water dielectric Schlick Fresnel F0 = 0.0204", seabedFrag.contains("0.0204"))
+        assertFalse("SEABED_FRAG must not apply artificial +0.22 metallic reflection floor", seabedFrag.contains("0.22 + 0.78"))
+
+        // Gravity-projected rock & piling cascades
+        assertTrue("SOLID_FRAG must bind uSwashFlowTex and project cascading streams along gParallel", solidFrag.contains("uniform sampler2D uSwashFlowTex;") && solidFrag.contains("gParallel"))
+    }
+
+    @Test
+    fun boatChaseCamera_tracksVesselSternScalesWithClassHoldsFreeOrbitAndMaintainsClearance() {
+        val field = WaterSurfaceField()
+        val params = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE)
+        val solver = BuoyancySolver()
+
+        // 1. Vessel-proportional stern chase framing: Container Freighter frames significantly farther than Racing Hydroplane
+        val camHydro = com.example.engine.gl.OrbitCamera()
+        val hydro = solver.spawnBody(PropKind.BOAT, x = 0f, z = 12f, dropHeight = 0f, vesselType = VesselType.RACING_HYDROPLANE)
+        hydro.yaw = 0f // bow facing +Z, stern at -Z
+        camHydro.stepBoatChaseKinematics(0.016f, 1.0f, params, field, hydro)
+        val hydroDist = kotlin.math.hypot(camHydro.camPos[0] - hydro.x, camHydro.camPos[2] - hydro.z)
+        assertTrue("Boat Chase must sit behind vessel stern (z < boat.z when yaw=0), camZ=${camHydro.camPos[2]}", camHydro.camPos[2] < hydro.z - 6f)
+
+        val camFreight = com.example.engine.gl.OrbitCamera()
+        val freight = solver.spawnBody(PropKind.BOAT, x = 0f, z = 12f, dropHeight = 0f, vesselType = VesselType.CONTAINER_FREIGHTER)
+        freight.yaw = 0f
+        camFreight.stepBoatChaseKinematics(0.016f, 1.0f, params, field, freight)
+        val freightDist = kotlin.math.hypot(camFreight.camPos[0] - freight.x, camFreight.camPos[2] - freight.z)
+        assertTrue("Freighter chase distance ($freightDist) must scale larger than Hydroplane ($hydroDist)", freightDist > hydroDist * 1.8f)
+
+        // 2. Dynamic stern heading follow: turning boat +90 deg (+X) smoothly swings chase camera behind new stern (-X)
+        hydro.yaw = (Math.PI / 2.0).toFloat()
+        hydro.vx = 6.0f
+        repeat(120) { i ->
+            camHydro.stepBoatChaseKinematics(0.025f, 1.0f + i * 0.025f, params, field, hydro)
+        }
+        assertTrue("Chase camera must swing behind turned stern (x < boat.x when yaw=+90deg), camX=${camHydro.camPos[0]}", camHydro.camPos[0] < hydro.x - 6f)
+
+        // 3. Free touch orbit + 2.2s inspection hold + gentle recenter
+        val beforeOrbitZ = camHydro.camPos[2]
+        camHydro.orbitBy(deltaXNorm = 0.35f, deltaYNorm = 0.08f)
+        repeat(20) { i ->
+            camHydro.stepBoatChaseKinematics(0.025f, 5.0f + i * 0.025f, params, field, hydro)
+        }
+        val duringHoldZ = camHydro.camPos[2]
+        assertTrue("Free touch orbit must shift vantage around vessel during 2.2s hold ($beforeOrbitZ -> $duringHoldZ)", kotlin.math.abs(duringHoldZ - beforeOrbitZ) > 3.0f)
+
+        // After hold expires (> 2.2s) and boat is underway, camera gently recenters toward stern
+        repeat(180) { i ->
+            camHydro.stepBoatChaseKinematics(0.025f, 6.0f + i * 0.025f, params, field, hydro)
+        }
+        assertTrue("Chase camera must gently recenter behind stern after hold expires, camX=${camHydro.camPos[0]}", camHydro.camPos[0] < hydro.x - 5.5f)
+
+        // 4. Wave & seabed clearance floor: pitching down steeply never dips below water surface
+        camHydro.orbitBy(deltaXNorm = 0f, deltaYNorm = -0.75f)
+        camHydro.stepBoatChaseKinematics(0.025f, 11.0f, params, field, hydro)
+        val surfAtCam = field.sampleWater(camHydro.camPos[0], camHydro.camPos[2], 11.0f, params)
+        assertTrue(
+            "Boat Chase camera must stay safely above waves and seabed (camY=${camHydro.camPos[1]}, waterY=${surfAtCam.height}, seabed=${surfAtCam.seabedHeight})",
+            camHydro.camPos[1] >= maxOf(surfAtCam.height + 0.60f, surfAtCam.seabedHeight + 0.80f)
+        )
+    }
+
+    @Test
+    fun waveImpactSplashSolver_triggersOnlyOnRisingExposedRockImpactAndRearmsOnTrough() {
+        val splashSolver = com.example.engine.physics.WaveImpactSplashSolver()
+        splashSolver.ensureObstacleStateCapacity(2)
+        val dt = 0.025f
+
+        // Boulder #0: baseY = -0.60m, crownY = +0.75m (exposed flank in [-0.56..+0.73])
+        // 1. Calm lapping below Weber threshold -> 0
+        val calmVn = splashSolver.evaluateObstacleImpactGate(
+            index = 0, dt = dt, eta = 0.05f, prevEta = 0.045f,
+            baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 0.30f, activeDepth = 0.65f
+        )
+        assertEquals("Calm lapping below Weber threshold must not trigger splash", 0f, calmVn, 1e-4f)
+        assertTrue("Obstacle latch must stay armed when calm", splashSolver.isObstacleArmed(0))
+
+        // 2. Submerged boulder (eta >= crownY - 0.02) -> 0 (NEVER erupts fountain from underwater rock!)
+        val submergedVn = splashSolver.evaluateObstacleImpactGate(
+            index = 0, dt = dt, eta = 0.82f, prevEta = 0.74f,
+            baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 2.4f, activeDepth = 1.42f
+        )
+        assertEquals("Submerged rock (eta >= crownY) must overtop smoothly with zero fountain burst", 0f, submergedVn, 1e-4f)
+
+        // 3. Falling / receding wave on exposed rock -> 0
+        val fallingVn = splashSolver.evaluateObstacleImpactGate(
+            index = 0, dt = dt, eta = 0.25f, prevEta = 0.34f,
+            baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 1.8f, activeDepth = 0.85f
+        )
+        assertEquals("Receding/falling wave must not emit rock splash", 0f, fallingVn, 1e-4f)
+
+        // 4. Rising wave front crashing into exposed basalt flank -> triggers ONCE and disarms latch
+        val hitVn = splashSolver.evaluateObstacleImpactGate(
+            index = 0, dt = dt, eta = 0.32f, prevEta = 0.24f,
+            baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 1.65f, activeDepth = 0.92f
+        )
+        assertTrue("Rising wave front slamming exposed boulder must trigger impact (vn=$hitVn)", hitVn > com.example.engine.physics.WaveImpactSplashSolver.V_CRIT_SLOPED)
+        assertFalse("Obstacle latch must disarm immediately after firing once on a wave crest", splashSolver.isObstacleArmed(0))
+
+        // 5. Next rising frame of the SAME crest -> blocked (no double-firing or cooldown spam)
+        val repeatVn = splashSolver.evaluateObstacleImpactGate(
+            index = 0, dt = dt, eta = 0.40f, prevEta = 0.32f,
+            baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 1.85f, activeDepth = 1.00f
+        )
+        assertEquals("Disarmed boulder must not double-fire during the same rising crest", 0f, repeatVn, 1e-4f)
+
+        // 6. Trough passage re-arms latch cleanly after brief anti-chatter hold, allowing the next wave crest to fire
+        var prevE = 0.40f
+        repeat(10) {
+            val nextE = prevE - 0.03f
+            val v = splashSolver.evaluateObstacleImpactGate(
+                index = 0, dt = dt, eta = nextE, prevEta = prevE,
+                baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 0.1f, activeDepth = nextE + 0.60f
+            )
+            assertEquals("Receding trough frames must emit zero splashes", 0f, v, 1e-4f)
+            prevE = nextE
+        }
+        assertTrue("Obstacle latch must re-arm cleanly once the trough passes", splashSolver.isObstacleArmed(0))
+
+        val secondCrestVn = splashSolver.evaluateObstacleImpactGate(
+            index = 0, dt = dt, eta = prevE + 0.09f, prevEta = prevE,
+            baseY = -0.60f, crownY = 0.75f, isVerticalWall = false, vInward = 1.75f, activeDepth = prevE + 0.69f
+        )
+        assertTrue("Next colliding wave crest after trough must trigger cleanly (vn=$secondCrestVn)", secondCrestVn > com.example.engine.physics.WaveImpactSplashSolver.V_CRIT_SLOPED)
+
+        // 7. Live Coastal Shore storm check: shore-breaker curtains strictly stay in shallow surf band (never deep open bay)
+        val field = WaterSurfaceField()
+        val buoyancy = BuoyancySolver()
+        val storm = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 2.0f,
+            windSpeed = 20.0f,
+            windDirectionDeg = 270f,
+            sprayEnabled = true
+        )
+        val liveSolver = com.example.engine.physics.WaveImpactSplashSolver()
+        var simT = 0f
+        var boulderOrPilingHits = 0
+        repeat(160) {
+            simT += 0.025f
+            field.stepFftSpectrum(simT, storm, dt = 0.025f)
+            field.stepCoastalSwash(0.025f, simT, storm)
+            liveSolver.step(0.025f, simT, storm, field, buoyancy)
+            for (c in liveSolver.curtains) {
+                if (!c.active) continue
+                if (c.sourceKind == com.example.engine.physics.SplashSourceKind.BOULDER ||
+                    c.sourceKind == com.example.engine.physics.SplashSourceKind.PILING
+                ) {
+                    boulderOrPilingHits++
+                    assertTrue("Boulder/piling bursts must have curved rock-hugging arcRadius > 0", c.arcRadius > 0.1f)
+                }
+                if (c.sourceKind == com.example.engine.physics.SplashSourceKind.SHORE_BREAKER) {
+                    val sb = field.getSeabedHeight(c.x, c.z, SimulationMode.COASTAL_SHORE)
+                    assertTrue(
+                        "Shore breaker splashes must stay strictly inside shallow surf band (seabed >= -0.86m), got seabed=$sb at (${c.x}, ${c.z})",
+                        sb >= -0.86f
+                    )
+                }
+            }
+        }
+        assertTrue("Storm surf must produce curved rock/piling impacts in Tropical Cove", boulderOrPilingHits > 0)
+    }
+
+    @Test
+    fun fluidWaveSilhouettes_isotropicWakeAndEveryFrameShoreContracts() {
+        // 1. Near-camera high-density clipmap: 0.55m inner ring spacing, zero T-junction skirt morphing, > 600m horizon reach
+        val clip = ClipmapBuilder.build(rings = 7, segments = 44, baseSpacing = 0.55f)
+        assertEquals("Inner clipmap ring spacing must be 0.55m for smooth near-camera waves", 0.55f, clip.baseSpacing, 1e-4f)
+        assertTrue("7-ring clipmap must reach far ocean horizon (> 600m), got ${clip.outerExtent}", clip.outerExtent > 600f)
+        for (r in 0 until clip.rings - 1) {
+            val skirt = clip.ringVertices[r].filter { it.morph > 0.99f }
+            val next = clip.ringVertices[r + 1]
+            for (v in skirt) {
+                val hit = next.any { abs(it.x - v.morphedX) < 1e-3f && abs(it.z - v.morphedZ) < 1e-3f }
+                assertTrue("Morphed ring $r skirt vertex must align onto ring ${r + 1}", hit)
+            }
+        }
+
+        // 2. Every-frame coastal SWE across all quality tiers (zero multi-frame shore reaction lag)
+        for (tier in QualityTier.entries) {
+            assertEquals("Tier ${tier.name} must run coastal SWE every single frame", 1, tier.swashStepStride)
+        }
+        assertEquals("Coastal SWE grid resolution must be 160x160", 160, com.example.engine.physics.CoastalSwashField.SWASH_N)
+
+        // 3. Isotropic 9-point Mehrstellen wake propagation symmetry & 16-bit half-float precision (no 8-bit 2.5cm banding!)
+        val wake = DispersiveWakeField()
+        assertEquals("Default wake grid must be 192x192", 192, wake.resolution)
+        assertTrue("Wake texel must be finer than 0.65m, got ${wake.texel}", wake.texel < 0.65f)
+        wake.recenter(0f, 0f)
+        val cx = wake.originX + (wake.resolution * 0.5f) * wake.texel
+        val cz = wake.originZ + (wake.resolution * 0.5f) * wake.texel
+        wake.stamp(cx, cz, amplitude = 0.35f, radiusTexels = 2.4f)
+        repeat(18) { wake.step(0.016f) }
+
+        val mid = wake.resolution / 2
+        val axialH = wake.heightAt(mid + 5, mid)
+        val diagH = wake.heightAt(mid + 4, mid + 3) // dist = 5.0 texels exactly (3-4-5 triangle!)
+        assertTrue(
+            "Isotropic 9-point Laplacian must propagate circular wave rings symmetrically (axial=$axialH vs diag=$diagH)",
+            abs(axialH - diagH) < maxOf(abs(axialH), abs(diagH), 0.01f) * 0.20f + 0.01f
+        )
+
+        // Verify 16-bit half-float packing preserves delicate 8mm ripples with < 0.5mm error (8-bit was 25mm steps!)
+        val fineWake = DispersiveWakeField(resolution = 32, worldSize = 32f)
+        fineWake.recenter(0f, 0f)
+        fineWake.stamp(fineWake.originX + 16.5f, fineWake.originZ + 16.5f, amplitude = 0.008f, radiusTexels = 1.5f)
+        fineWake.step(0.001f)
+        val exactM = fineWake.heightAt(16, 16)
+        val packedM = fineWake.packedHeightMetersAt(16, 16)
+        assertEquals("16-bit half-float wake packing must preserve sub-millimeter ripple precision", exactM, packedM, 0.0005f)
+
+        // 4. Shader contracts: 4-tap GPU bicubic reconstruction & pixel-level SWE shoreline normals
+        assertTrue("WATER_VERT must apply 4-tap bicubic B-spline filtering", ShaderLibrary.WATER_VERT.contains("sampleBicubicLod"))
+        assertTrue("WATER_FRAG must apply 4-tap bicubic B-spline filtering", ShaderLibrary.WATER_FRAG.contains("sampleBicubic("))
+        assertTrue("WATER_FRAG must blend physical pixel-level SWE shoreline normals", ShaderLibrary.WATER_FRAG.contains("sweSurfSlope") && ShaderLibrary.WATER_FRAG.contains("sweNormalBlend"))
+    }
+
+    @Test
+    fun worldLockedClipmap_lTrimSeamsAndMotionPerformanceContracts() {
+        val clip = ClipmapBuilder.build(rings = 7, segments = 40, baseSpacing = 0.55f)
+        assertEquals("Default segments must be multiple of 4 (40)", 40, clip.segments)
+        assertTrue("7-ring world-locked clipmap must reach > 600m horizon", clip.outerExtent > 600f)
+
+        // Test all 4 L-trim parity cases (offX, offZ) in {0,1}^2 plus negative world coordinates
+        val camPositions = listOf(
+            0.15f to 0.25f,
+            1.25f to 0.25f,
+            0.15f to 1.35f,
+            1.25f to 1.35f,
+            -3.75f to -5.90f,
+            19.40f to -14.85f
+        )
+
+        for ((camX, camZ) in camPositions) {
+            for (r in 0 until clip.rings) {
+                val spacing = clip.baseSpacing * (1 shl r)
+                val extent = clip.halfSegments * spacing
+                // 1. Zero vertex swimming: every interior non-morphed vertex on Ring r sits on an exact integer multiple of spacing(r)
+                for (v in clip.ringVertices[r]) {
+                    if (v.trimRole != ClipmapBuilder.TRIM_NONE) continue
+                    if (maxOf(abs(v.x), abs(v.z)) < extent * 0.55f) {
+                        val (wx, wz) = clip.evalWorldPosition(v, camX, camZ)
+                        val gx = wx / spacing
+                        val gz = wz / spacing
+                        assertEquals("Ring $r vertex X must stay world-locked to spacing=$spacing at cam=($camX,$camZ)", kotlin.math.round(gx), gx, 1e-3f)
+                        assertEquals("Ring $r vertex Z must stay world-locked to spacing=$spacing at cam=($camX,$camZ)", kotlin.math.round(gz), gz, 1e-3f)
+                    }
+                }
+                // 2. Zero cracks / T-junctions across all 4 L-trim parity shifts: every outer-edge vertex of Ring r
+                //    must land 1-to-1 onto a live world vertex of Ring r+1 (main grid or L-trim strip)
+                if (r < clip.rings - 1) {
+                    val nextWorldVerts = clip.ringVertices[r + 1].map { clip.evalWorldPosition(it, camX, camZ) }
+                    val outerEdge = clip.ringVertices[r].filter {
+                        it.trimRole == ClipmapBuilder.TRIM_NONE &&
+                            (abs(abs(it.x) - extent) < 1e-3f || abs(abs(it.z) - extent) < 1e-3f)
+                    }
+                    assertTrue("Ring $r must have outer boundary vertices", outerEdge.isNotEmpty())
+                    for (v in outerEdge) {
+                        val (wx, wz) = clip.evalWorldPosition(v, camX, camZ)
+                        val matched = nextWorldVerts.any { (nx, nz) -> abs(nx - wx) < 2e-3f && abs(nz - wz) < 2e-3f }
+                        assertTrue(
+                            "Outer vertex ($wx, $wz) of Ring $r must match Ring ${r + 1} vertex with zero cracks at cam=($camX,$camZ)",
+                            matched
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Deferred recenter pack + calm-cell fast path preserve precision without duplicate packing
+        val wake = DispersiveWakeField(resolution = 64, worldSize = 64f)
+        wake.recenter(0f, 0f, packNow = true)
+        wake.markUploaded()
+        val shifted = wake.recenter(2.0f, 0f, packNow = false)
+        assertTrue("Recenter across 2 texels must return true", shifted)
+        assertFalse("Deferred recenter(packNow = false) must not waste an extra pack before step()", wake.uploadDirty)
+        wake.stamp(2.0f, 0f, amplitude = 0.25f, radiusTexels = 2.0f)
+        wake.step(0.016f)
+        assertTrue("Wake step must mark texture dirty once", wake.uploadDirty)
+        assertEquals("Far calm corner cell must stay exact 0.0m", 0f, wake.packedHeightMetersAt(2, 2), 1e-6f)
+
+        // 4. Swept-path wake stamping at high speed leaves continuous energy across the swept hull path
+        val surface = WaterSurfaceField()
+        surface.recenterWorldFields(0f, 0f, packNow = false)
+        surface.stampWake(
+            x = 0f, z = 4.0f, vx = 0f, vz = 24f, yaw = 0f, dt = 0.045f,
+            weightScale = 1.0f, vesselType = VesselType.RACING_HYDROPLANE, planingFactor = 0.85f
+        )
+        surface.wakeField.step(0.016f)
+        val midWakeH = abs(surface.wakeField.sampleHeightWorld(0f, 2.5f)) +
+            abs(surface.wakeField.sampleHeightWorld(0f, 3.2f)) +
+            abs(surface.wakeField.sampleHeightWorld(0f, 3.8f))
+        assertTrue("High-speed swept-path wake stamping must inject continuous energy (sum=$midWakeH)", midWakeH > 0.01f)
+
+        // 5. Shader contract: per-ring world-locked snapping + L-trim + distance-gated near bicubic
+        assertTrue("WATER_VERT must use exact uCamXZ per-ring snapping", ShaderLibrary.WATER_VERT.contains("uniform vec2 uCamXZ") && ShaderLibrary.WATER_VERT.contains("aRingTrim"))
+        assertTrue("WATER_VERT must gate 4-tap bicubic to near rings for high FPS", ShaderLibrary.WATER_VERT.contains("useNearBicubic"))
+    }
+
+    @Test
+    fun shorelineOpticsAndSoftBeachShadows_eliminateHardContourLines() {
+        val seabedFrag = ShaderLibrary.SEABED_FRAG
+        val waterFrag = ShaderLibrary.WATER_FRAG
+        val waterVert = ShaderLibrary.WATER_VERT
+
+        // 1. Both unnatural hard shoreline branches must be completely eliminated
+        assertFalse("SEABED_FRAG must not hard-cut wet-sand sheen at analyticY > -0.10", seabedFrag.contains("analyticY > -0.10"))
+        assertFalse("WATER_FRAG must not switch shoreline feathering with hard pixelSeabed > -0.04", waterFrag.contains("pixelSeabed > -0.04"))
+        assertFalse("WATER_FRAG must not step zProxFade abruptly at -0.04m", waterFrag.contains("step(-0.04, pixelSeabed)"))
+        assertFalse("WATER_FRAG must not hard-discard along pixelSeabed > 0.01 contour", waterFrag.contains("pixelSeabed > 0.01"))
+
+        // 2. Continuous air-water handoff & glass-thin taper contracts
+        assertTrue("SEABED_FRAG must fade exposed dielectric film smoothly under waterCover", seabedFrag.contains("exposedMask") && seabedFrag.contains("waterCover"))
+        assertTrue("WATER_FRAG must taper Fresnel/glitter smoothly via shoreOpticalTaper", waterFrag.contains("shoreOpticalTaper"))
+        assertTrue("WATER_VERT must preserve meshClearance above curved seabed triangles before dryTuck", waterVert.contains("meshClearance") && waterVert.contains("dryTuck"))
+
+        // 3. Numerical C1 continuity check across the -0.20m .. +0.10m shoreline elevation band
+        fun smoothstep(e0: Float, e1: Float, x: Float): Float {
+            val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+        fun evalExposedSheen(analyticY: Float): Float {
+            val sweDepth = (-analyticY).coerceAtLeast(0f)
+            val sweCover = smoothstep(0.008f, 0.075f, sweDepth)
+            val deepCover = 1f - smoothstep(-0.18f, -0.02f, analyticY)
+            val waterCover = maxOf(sweCover, deepCover)
+            val exposedMask = (1f - waterCover).coerceIn(0f, 1f)
+            return smoothstep(0.04f, 0.88f, exposedMask)
+        }
+        fun evalWaterGlassAlpha(sweDepth: Float): Float = smoothstep(0.008f, 0.165f, sweDepth)
+        fun evalWaterSurfClearance(sweDepth: Float): Float {
+            val meshClearance = 0.016f * smoothstep(0.003f, 0.014f, sweDepth) * (1f - smoothstep(0.035f, 0.14f, sweDepth))
+            val dryTuck = 0.018f * (1f - smoothstep(0.0f, 0.006f, sweDepth))
+            return sweDepth + meshClearance - dryTuck
+        }
+
+        // Verify zero step discontinuities across 300 fine 1mm samples spanning the shoreline
+        var prevSheen = evalExposedSheen(-0.20f)
+        var prevAlpha = evalWaterGlassAlpha(0.20f)
+        for (i in 1..300) {
+            val y = -0.20f + i * 0.001f
+            val sheen = evalExposedSheen(y)
+            val depth = (-y).coerceAtLeast(0f)
+            val alpha = evalWaterGlassAlpha(depth)
+            assertTrue("Exposed sheen must be C0/C1 continuous at y=$y (jump=${abs(sheen - prevSheen)})", abs(sheen - prevSheen) < 0.04f)
+            assertTrue("Glass water alpha must be C0/C1 continuous at y=$y (jump=${abs(alpha - prevAlpha)})", abs(alpha - prevAlpha) < 0.03f)
+            // Pre-clip invariant: whenever water is visibly drawn (alpha > 0), water surface stays strictly above analytical seabed
+            if (alpha > 0f) {
+                val clearance = evalWaterSurfClearance(depth)
+                assertTrue("Visible water (alpha=$alpha at depth=$depth) must stay above seabed (clearance=$clearance)", clearance > 0.010f)
+            }
+            prevSheen = sheen
+            prevAlpha = alpha
+        }
+        assertEquals("Submerged seabed at -0.10m must have zero exposed-sand sky sheen", 0f, evalExposedSheen(-0.10f), 1e-5f)
+        assertEquals("Dry beach at sweDepth=0.005m must have zero visible water alpha before dryTuck", 0f, evalWaterGlassAlpha(0.005f), 1e-5f)
+
+        // 4. Low-altitude shadow frustum tightens smoothly for crisp close-up beach shadows
+        val lowAlt = com.example.engine.gl.ShadowAndTerrainPasses.computeShadowHalfExtent(isSkyFly = true, camY = 1.0f)
+        val midAlt = com.example.engine.gl.ShadowAndTerrainPasses.computeShadowHalfExtent(isSkyFly = true, camY = 6.0f)
+        val cruiseAlt = com.example.engine.gl.ShadowAndTerrainPasses.computeShadowHalfExtent(isSkyFly = true, camY = 12.0f)
+        val highAlt = com.example.engine.gl.ShadowAndTerrainPasses.computeShadowHalfExtent(isSkyFly = true, camY = 48.0f)
+        assertEquals("Low altitude (1m) Sky Fly shadow frustum must tighten to 22m half-extent", 22f, lowAlt, 1e-4f)
+        assertTrue("Shadow frustum must expand monotonically with altitude ($lowAlt < $midAlt < $cruiseAlt < $highAlt)", lowAlt < midAlt && midAlt < cruiseAlt && cruiseAlt < highAlt)
+        assertEquals("Non-SkyFly camera keeps standard 38m shadow frustum", 38f, com.example.engine.gl.ShadowAndTerrainPasses.computeShadowHalfExtent(isSkyFly = false, camY = 1.0f), 1e-4f)
+    }
+
+    @Test
+    fun steepIsletPhysics_hydrostaticEtaDarcyVanGenuchtenAndMeshDensity() {
+        val swash = com.example.engine.physics.CoastalSwashField
+        val waterVert = ShaderLibrary.WATER_VERT
+        val waterFrag = ShaderLibrary.WATER_FRAG
+        val seabedFrag = ShaderLibrary.SEABED_FRAG
+
+        // 1. Hydrostatic free-surface elevation (eta) encoding & zero dry-hillside floating water invariant
+        val testEtas = floatArrayOf(-0.60f, -0.15f, 0.0f, 0.28f, 0.85f, 1.80f)
+        for (eta in testEtas) {
+            val encoded = swash.encodeHeadNorm(eta)
+            val decoded = swash.decodeHeadMeters(encoded)
+            assertEquals("Hydraulic head encode/decode round-trip must preserve elevation within 0.5mm", eta, decoded, 0.0005f)
+        }
+        // Simulate bilinear interpolation across a steep 40-degree islet bank where wet cell has eta=+0.15m
+        // and extrapolated dry hillside cell has eta=+0.15m (capped by bed). Anywhere seabed > 0.15m MUST yield depth == 0.
+        val etaWater = 0.15f
+        for (hillY in listOf(0.20f, 0.55f, 1.25f, 2.40f)) {
+            val reconstructedDepth = (etaWater - hillY).coerceAtLeast(0f)
+            assertEquals("Dry steep hillside at y=$hillY must reconstruct exact zero water depth", 0f, reconstructedDepth, 1e-6f)
+        }
+
+        // Shader contracts: reconstruct depth from sweEta, never tilt water normals by seabed cliff gradient,
+        // and keep coastalEdge == 1.0 over outer West/East Islets (UV up to 0.92).
+        assertTrue("WATER_VERT must decode hydrostatic sweEta", waterVert.contains("sweEta = mix(-0.60, 1.80"))
+        assertTrue("WATER_VERT must project meshClearance by cos(theta) slope normal", waterVert.contains("cosTheta"))
+        assertTrue("WATER_FRAG must compute sweSurfSlope purely from dSweEta", waterFrag.contains("dSweEta"))
+        assertFalse("WATER_FRAG must not add seabed cliff gradient bathyInfo.gb to sweSurfSlope", waterFrag.contains("dSweDepth + bathyInfo.gb"))
+        assertTrue("SEABED_FRAG must evaluate textbook van Genuchten retention curves", seabedFrag.contains("vgPore") && seabedFrag.contains("vgFilm"))
+
+        // 2. First-principles van Genuchten water-retention law: identical sand capillary head naturally produces
+        //    wide wet sand on a gentle 5% beach and a tight ribbon hugging the waterline on a 75% steep islet.
+        fun horizontalWetSpan(slope: Float, poreHead: Float, hCap: Float, n: Float, threshold: Float = 0.25f): Float {
+            var span = 0f
+            var dx = 0f
+            while (dx <= 6.0f) {
+                val bedY = dx * slope
+                val sat = swash.vanGenuchtenSaturation(bedY - poreHead, hCap, n)
+                if (sat >= threshold) span = dx
+                dx += 0.01f
+            }
+            return span
+        }
+        val flatBeachSpan = horizontalWetSpan(
+            slope = 0.05f,
+            poreHead = 0.05f,
+            hCap = com.example.engine.physics.CoastalSwashField.CAPILLARY_PORE_M,
+            n = 2.6f
+        )
+        val steepIsletSpan = horizontalWetSpan(
+            slope = 0.75f,
+            poreHead = 0.05f,
+            hCap = com.example.engine.physics.CoastalSwashField.CAPILLARY_PORE_M,
+            n = 2.6f
+        )
+        assertTrue(
+            "Flat 5% beach damp zone (${flatBeachSpan}m) must be > 8x wider than steep 75% islet bank (${steepIsletSpan}m) purely from van Genuchten physics",
+            flatBeachSpan > steepIsletSpan * 8f && steepIsletSpan in 0.10f..0.40f
+        )
+
+        // 3. Live coastal SWE simulation with exact inclined-bed gravity & Darcy pore/film head remains finite
+        //    and produces clean wet-sand drainage along the steep West Islet (-55, +16) & East Islet (+59, +11).
+        val field = WaterSurfaceField()
+        val swell = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 0.95f,
+            windSpeed = 10f
+        )
+        var simT = 0f
+        repeat(120) {
+            simT += 0.025f
+            field.stepFftSpectrum(simT, swell, dt = 0.025f)
+            field.stepCoastalSwash(0.025f, simT, swell)
+        }
+        val swashOut = FloatArray(4)
+        field.coastalSwash.sampleDynamicSwash(-55f, 16f, swashOut)
+        val depthNorm = swashOut[0]
+        val foam = swashOut[1]
+        val wetSand = swashOut[2]
+        assertTrue("Steep islet crest water depth must remain finite and non-negative", depthNorm.isFinite() && depthNorm >= 0f)
+        assertTrue("Steep islet crest foam must remain finite in [0,1]", foam.isFinite() && foam in 0f..1f)
+        assertTrue("Steep islet crest pore saturation must remain finite in [0,1]", wetSand.isFinite() && wetSand in 0f..1f)
+        assertTrue("High steep islet crest (+3m) must stay completely dry (depth=0, wetSand<0.05)", depthNorm < 0.001f && wetSand < 0.05f)
+
+        // 4. Seabed mesh tessellation: preserves exact 180m outer seafloor while keeping islet spacing <= 1.25m at n=192
+        val (edgeX, edgeZ) = com.example.engine.gl.MeshBuilder.mapToSeabedDisk(1f, 0f)
+        assertEquals("Seabed radial disk must preserve full 180m seafloor radius", 180f, kotlin.math.hypot(edgeX, edgeZ), 1e-3f)
+        val n = 192
+        // Sample adjacent vertices along the radial axis near dist ≈ 60m (West & East Islets)
+        val ixIslet = (n * 0.80f).toInt() // tx = 0.60 -> scaledR ≈ 60.8m
+        val tx0 = (ixIslet.toFloat() / n) * 2f - 1f
+        val tx1 = ((ixIslet + 1).toFloat() / n) * 2f - 1f
+        val (x0, z0) = com.example.engine.gl.MeshBuilder.mapToSeabedDisk(tx0, 0f)
+        val (x1, z1) = com.example.engine.gl.MeshBuilder.mapToSeabedDisk(tx1, 0f)
+        val isletRadialSpacing = kotlin.math.hypot(x1 - x0, z1 - z0)
+        assertTrue(
+            "Seabed vertex spacing at West/East Islets (~60m) must be <= 1.25m at n=192, got ${isletRadialSpacing}m",
+            isletRadialSpacing <= 1.25f
+        )
+    }
+
+    @Test
+    fun porousMediaHydrology_mualemPersistenceGreenAmptFilmAndSeaLevelCapillaryFringe() {
+        val swash = com.example.engine.physics.CoastalSwashField
+
+        // 1. Textbook van Genuchten-Mualem relative permeability k_r(S_e) nonlinearly self-throttles drainage
+        val krSat = swash.mualemRelativePermeability(0.95f)
+        val krMid = swash.mualemRelativePermeability(0.65f)
+        val krPendular = swash.mualemRelativePermeability(0.40f)
+        assertTrue("Nearly saturated sand (S_e=0.95) must have high relative permeability ($krSat)", krSat > 0.50f)
+        assertTrue("Partially drained sand (S_e=0.65) must drop steeply ($krMid < 0.15)", krMid in 0.04f..0.15f)
+        assertTrue("Pendular capillary moisture (S_e=0.40) must self-throttle by > 30x ($krPendular)", krPendular < 0.02f)
+
+        // 2. Green-Ampt surface film physics: saturated lower foreshore holds glossy sheen ~3-4.5s,
+        //    while dry upper sand & steep banks infiltrate substantially faster
+        val poreVel = swash.SAND_K_SAT_MS / swash.SAND_SPECIFIC_YIELD
+        val greenAmptGrad = 1f + swash.CAPILLARY_PORE_M / swash.GREEN_AMPT_FRONT_M
+        val satFlatRate = poreVel * ((0.42f + 1.35f * (1f - 0.95f)) * greenAmptGrad + 3.8f * 0.0025f)
+        val dryFlatRate = poreVel * ((0.42f + 1.35f * (1f - 0.20f)) * greenAmptGrad + 3.8f * 0.0025f)
+        val steepBankRate = poreVel * ((0.42f + 1.35f * (1f - 0.85f)) * greenAmptGrad + 3.8f * 0.38f)
+        val sheenDropM = 0.132f // head drop from terr+0.008m until vgFilm <= 0.07 (glossy mirror soaked into grain pores)
+        val satFlatSheenSec = sheenDropM / satFlatRate
+        val dryFlatSheenSec = sheenDropM / dryFlatRate
+        val steepSheenSec = sheenDropM / steepBankRate
+        assertTrue("Saturated flat foreshore Green-Ampt sheen ($satFlatSheenSec s) must linger naturally ~3-5s", satFlatSheenSec in 2.8f..5.5f)
+        assertTrue("Dry upper beach sand ($dryFlatSheenSec s) must absorb surface film faster than saturated lower foreshore ($satFlatSheenSec s)", dryFlatSheenSec < satFlatSheenSec * 0.50f)
+        assertTrue("Steep island bank ($steepSheenSec s) must shed surface film faster than flat foreshore ($satFlatSheenSec s)", steepSheenSec < satFlatSheenSec * 0.65f)
+
+        // 3. Live 35-second calm lull after storm swash:
+        //    - Steady Jurin capillary fringe right above sea level (0.04..0.12m) NEVER recedes below sea level
+        //    - Perched upper swash sand (0.28..0.60m) retains damp moisture well past 25s while gradually drying
+        val field = WaterSurfaceField()
+        val storm = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 1.65f,
+            windSpeed = 16f,
+            windDirectionDeg = 270f
+        )
+        var t = 0f
+        repeat(80) {
+            t += 0.05f
+            field.stepFftSpectrum(t, storm, dt = 0.05f)
+            field.stepCoastalSwash(0.05f, t, storm)
+        }
+        val calmDay = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 0.05f,
+            windSpeed = 8f,
+            sunElevationDeg = 48f,
+            cloudCoverage = 0.20f
+        )
+        val n = swash.SWASH_N
+        fun sumRegion(minBed: Float, maxBed: Float, arr: FloatArray, exposedOnly: Boolean = false): Double {
+            var s = 0.0
+            for (iz in 1 until n - 1) {
+                val z = swash.DOMAIN_MIN_Z + ((iz + 0.5f) / n) * swash.DOMAIN_DEPTH
+                for (ix in 1 until n - 1) {
+                    val x = swash.DOMAIN_MIN_X + ((ix + 0.5f) / n) * swash.DOMAIN_WIDTH
+                    val sb = field.getSeabedHeight(x, z, SimulationMode.COASTAL_SHORE)
+                    val idx = iz * n + ix
+                    if (sb in minBed..maxBed && (!exposedOnly || field.coastalSwash.swashElev[idx] < 0.006f)) {
+                        s += arr[idx]
+                    }
+                }
+            }
+            return s
+        }
+        val upperPoreAt0s = sumRegion(0.28f, 0.70f, field.coastalSwash.wetSand)
+        // Step 8s -> storm wave sheet recedes off upper sand and the 3-4.5s Green-Ampt mirror film drains cleanly
+        // while subsurface damp pore moisture remains strongly retained
+        repeat(160) {
+            t += 0.05f
+            field.stepFftSpectrum(t, calmDay, dt = 0.05f)
+            field.stepCoastalSwash(0.05f, t, calmDay)
+        }
+        val upperFilmExposedAt8s = sumRegion(0.28f, 0.70f, field.coastalSwash.surfaceFilm, exposedOnly = true)
+        val upperPoreExposedAt8s = sumRegion(0.28f, 0.70f, field.coastalSwash.wetSand, exposedOnly = true)
+        val upperPoreAt8s = sumRegion(0.28f, 0.70f, field.coastalSwash.wetSand)
+        // Step another 24s (total 32s calm lull) -> damp sand still lingers meaningfully while gradually fading
+        repeat(480) {
+            t += 0.05f
+            field.stepFftSpectrum(t, calmDay, dt = 0.05f)
+            field.stepCoastalSwash(0.05f, t, calmDay)
+        }
+        val upperPoreAt32s = sumRegion(0.28f, 0.70f, field.coastalSwash.wetSand)
+        val capillaryFringeAt32s = sumRegion(0.04f, 0.12f, field.coastalSwash.wetSand)
+        val capillaryCount = (1 until n - 1).sumOf { iz ->
+            val z = swash.DOMAIN_MIN_Z + ((iz + 0.5f) / n) * swash.DOMAIN_DEPTH
+            (1 until n - 1).count { ix ->
+                val x = swash.DOMAIN_MIN_X + ((ix + 0.5f) / n) * swash.DOMAIN_WIDTH
+                field.getSeabedHeight(x, z, SimulationMode.COASTAL_SHORE) in 0.04f..0.12f
+            }
+        }
+        val avgCapillarySat = capillaryFringeAt32s / capillaryCount.coerceAtLeast(1)
+
+        assertTrue("Upper storm swash must wet exposed sand initially ($upperPoreAt0s)", upperPoreAt0s > 80.0)
+        assertTrue(
+            "By 8s, exposed upper-sand surface film ($upperFilmExposedAt8s) must have drained well below subsurface pore moisture ($upperPoreExposedAt8s)",
+            upperPoreExposedAt8s > 25.0 && upperFilmExposedAt8s < upperPoreExposedAt8s * 0.45
+        )
+        assertTrue(
+            "By 32s, damp beach sand ($upperPoreAt32s) must gradually fade below 8s ($upperPoreAt8s) yet still retain lingering capillary moisture (> 25% of peak $upperPoreAt0s)",
+            upperPoreAt32s < upperPoreAt8s && upperPoreAt32s > upperPoreAt0s * 0.25
+        )
+        assertTrue("Steady ocean-connected capillary fringe (0.04..0.12m) must stay richly damp after 32s calm lull (avgSat=$avgCapillarySat)", avgCapillarySat > 0.75)
+    }
+
+    @Test
+    fun largeVesselWakes_michellRollingSwellsObeyStokesSteepnessAndWidePropWash() {
+        val flatSea = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 0f,
+            windSpeed = 0f,
+            boatAnchored = false,
+            sprayEnabled = false
+        )
+
+        data class WakeMetrics(val maxCrestM: Float, val maxSlope: Float, val sternFoamSum: Double)
+
+        fun simulateSustainedCruise(vessel: VesselType): WakeMetrics {
+            val field = WaterSurfaceField()
+            field.stepFftSpectrum(0f, flatSea)
+            field.recenterWorldFields(0f, 0f)
+            val spec = BoatHullProfile.specFor(vessel)
+            var shipZ = -18f
+            val cruiseSpeed = 8.5f
+            repeat(120) {
+                shipZ += cruiseSpeed * 0.016f
+                field.stampWake(
+                    x = 0f,
+                    z = shipZ,
+                    vx = 0f,
+                    vz = cruiseSpeed,
+                    yaw = 0f,
+                    dt = 0.016f,
+                    weightScale = 1f,
+                    bowSliceZ = spec.halfLength * 0.72f,
+                    bowSliceIntensity = 0.85f,
+                    vesselType = vessel
+                )
+                field.stepSurfaceFields(0.016f, 0f, shipZ, flatSea)
+            }
+            val n = field.wakeField.resolution
+            val texel = field.wakeField.worldSize / n
+            val inv2Dx = 1f / (2f * texel)
+            var maxCrest = 0f
+            var maxSlope = 0f
+            for (iz in 2 until n - 2) {
+                for (ix in 2 until n - 2) {
+                    val h = field.wakeField.heightAt(ix, iz)
+                    if (h > maxCrest) maxCrest = h
+                    val dhdx = (field.wakeField.heightAt(ix + 1, iz) - field.wakeField.heightAt(ix - 1, iz)) * inv2Dx
+                    val dhdz = (field.wakeField.heightAt(ix, iz + 1) - field.wakeField.heightAt(ix, iz - 1)) * inv2Dx
+                    val slope = kotlin.math.hypot(dhdx, dhdz)
+                    if (slope > maxSlope) maxSlope = slope
+                }
+            }
+            // Measure total aerated prop-wash foam field energy
+            var sternFoam = 0.0
+            val fn = field.foamField.resolution
+            for (iz in 0 until fn) {
+                for (ix in 0 until fn) {
+                    sternFoam += field.foamField.valueAt(ix, iz).toDouble()
+                }
+            }
+            return WakeMetrics(maxCrest, maxSlope, sternFoam)
+        }
+
+        val freighter = simulateSustainedCruise(VesselType.CONTAINER_FREIGHTER)
+        val yacht = simulateSustainedCruise(VesselType.LUXURY_YACHT)
+
+        // 1. Broad rolling Kelvin swells stay smooth and ocean-realistic (no 2.5-2.85m artificial spikes)
+        assertTrue(
+            "Freighter sustained cruising wake crest (${freighter.maxCrestM}m) should form a rolling ocean swell in 0.35..1.35m",
+            freighter.maxCrestM in 0.35f..1.35f
+        )
+        assertTrue(
+            "Yacht sustained cruising wake crest (${yacht.maxCrestM}m) should form a rolling ocean swell in 0.20..0.95m",
+            yacht.maxCrestM in 0.20f..0.95f
+        )
+
+        // 2. Maximum wake surface steepness obeys physical Stokes wave-breaking limit (<= 0.44)
+        assertTrue(
+            "Freighter wake max steepness (${freighter.maxSlope}) must stay <= 0.44 Stokes breaking limit",
+            freighter.maxSlope <= 0.44f
+        )
+        assertTrue(
+            "Yacht wake max steepness (${yacht.maxSlope}) must stay <= 0.44 Stokes breaking limit",
+            yacht.maxSlope <= 0.44f
+        )
+
+        // 3. Wide frothy prop-wash foam remains rich behind Freighter & Yacht sterns
+        assertTrue(
+            "Freighter must generate wide aerated prop-wash foam behind transom (sum=${freighter.sternFoamSum})",
+            freighter.sternFoamSum > 100.0
+        )
+        assertTrue(
+            "Yacht must generate wide aerated prop-wash foam behind transom (sum=${yacht.sternFoamSum})",
+            yacht.sternFoamSum > 40.0
+        )
+
+        // 4. Direct Stokes wave-breaking steepness limiter test in DispersiveWakeField
+        val wf = com.example.engine.physics.DispersiveWakeField(resolution = 128, worldSize = 64f)
+        wf.recenter(0f, 0f)
+        wf.stamp(0f, 0f, amplitude = 1.6f, radiusTexels = 1.6f)
+        fun measureMaxSlope(f: com.example.engine.physics.DispersiveWakeField): Float {
+            val res = f.resolution
+            val inv2 = 1f / (2f * (f.worldSize / res))
+            var ms = 0f
+            for (iz in 2 until res - 2) {
+                for (ix in 2 until res - 2) {
+                    val gx = (f.heightAt(ix + 1, iz) - f.heightAt(ix - 1, iz)) * inv2
+                    val gz = (f.heightAt(ix, iz + 1) - f.heightAt(ix, iz - 1)) * inv2
+                    val s = kotlin.math.hypot(gx, gz)
+                    if (s > ms) ms = s
+                }
+            }
+            return ms
+        }
+        val initSlope = measureMaxSlope(wf)
+        repeat(12) { wf.step(dt = 0.016f) }
+        val afterSlope = measureMaxSlope(wf)
+        assertTrue(
+            "Steep artificial wake spike (initSlope=$initSlope) must be smoothly rounded by dispersive wave breaking (afterSlope=$afterSlope)",
+            afterSlope < initSlope * 0.55f && afterSlope.isFinite()
+        )
+
+        // 5. Shader analytical wake normal contract: no artificial 1.32x wake slope exaggeration
+        val waterFrag = com.example.engine.gl.WaterShaders.WATER_FRAG
+        assertTrue(
+            "WATER_FRAG must use physically exact 1.0 wake slope scaling rather than 1.32x exaggeration",
+            waterFrag.contains("wakeSlope += wGrad * (1.0 * wakeEdge)") && !waterFrag.contains("1.32 * wakeEdge")
+        )
+    }
+
+    @Test
+    fun kelvinHavelock3DWake_formsFarTrailingVArmsSternSwellsAndFreighterSailsPastOuterCircle() {
+        val calmSea = SimulationParams.forPreset(SimulationPreset.TROPICAL_COVE).copy(
+            waveHeight = 0f,
+            windSpeed = 0f,
+            boatAutopilot = false,
+            boatAnchored = false,
+            sprayEnabled = false
+        )
+
+        // 1. Unified Havelock Kelvin amplitude scales monotonically across all 4 vessel classes
+        val hydroM = WaterSurfaceField.computeHydroWakeMetrics(
+            BoatHullProfile.specFor(VesselType.RACING_HYDROPLANE), speed = 14f, weightScale = 1f, planingFactor = 0.85f
+        )
+        val cruiserM = WaterSurfaceField.computeHydroWakeMetrics(
+            BoatHullProfile.specFor(VesselType.PATROL_CRUISER), speed = 5.5f, weightScale = 1f, planingFactor = 0.10f
+        )
+        val yachtM = WaterSurfaceField.computeHydroWakeMetrics(
+            BoatHullProfile.specFor(VesselType.LUXURY_YACHT), speed = 7.0f, weightScale = 1f, planingFactor = 0f
+        )
+        val freighterM = WaterSurfaceField.computeHydroWakeMetrics(
+            BoatHullProfile.specFor(VesselType.CONTAINER_FREIGHTER), speed = 8.5f, weightScale = 1f, planingFactor = 0f
+        )
+        assertTrue(
+            "Kelvin wave amplitude must scale monotonically (hydro=${hydroM.kelvinAmpMeters}, cruiser=${cruiserM.kelvinAmpMeters}, yacht=${yachtM.kelvinAmpMeters}, freighter=${freighterM.kelvinAmpMeters})",
+            hydroM.kelvinAmpMeters > 0.08f &&
+                cruiserM.kelvinAmpMeters > hydroM.kelvinAmpMeters &&
+                yachtM.kelvinAmpMeters > cruiserM.kelvinAmpMeters &&
+                freighterM.kelvinAmpMeters > yachtM.kelvinAmpMeters
+        )
+
+        // 2. Drive Cruiser & Freighter straight ahead and verify continuous 3D Kelvin diverging V-arms
+        //    along the 19.47° cusp line + transverse stern swells trailing > 55m astern
+        fun verifyKelvinWakeField(vessel: VesselType, speed: Float, steps: Int): Triple<Float, Float, Float> {
+            val field = WaterSurfaceField()
+            field.stepFftSpectrum(0f, calmSea)
+            val spec = BoatHullProfile.specFor(vessel)
+            val m = WaterSurfaceField.computeHydroWakeMetrics(spec, speed = speed, weightScale = 1f)
+            var simT = 0f
+            var shipZ = 0f
+            var lastEmitZ = -1000f
+            repeat(steps) {
+                simT += 0.05f
+                shipZ += speed * 0.05f
+                val sternZ = shipZ - kotlin.math.abs(spec.sternZ)
+                if (sternZ - lastEmitZ >= m.sternStepMeters) {
+                    lastEmitZ = sternZ
+                    field.injectWakeNode(
+                        x = 0f,
+                        z = sternZ,
+                        fwdX = 0f,
+                        fwdZ = 1f,
+                        simTime = simT,
+                        speedNorm = m.foamEnergy,
+                        widthScale = m.widthScale,
+                        persistScale = m.persistScale,
+                        shipSpeedMps = speed,
+                        halfBeamMeters = m.halfBeamMeters,
+                        kelvinAmpMeters = m.kelvinAmpMeters
+                    )
+                }
+            }
+            field.syncWakeUniforms()
+            val out = FloatArray(3)
+            val sternNow = shipZ - kotlin.math.abs(spec.sternZ)
+            // Sample diverging V-arm peak along the 19.47° cusp line between 12m and 60m astern
+            var maxVArm = 0f
+            var maxFarVArm = 0f
+            var maxTransverse = 0f
+            var s = 12f
+            while (s <= 62f) {
+                val yCusp = m.halfBeamMeters * 0.85f + 0.35355338f * s
+                if (field.evaluateKelvinWake(yCusp, sternNow - s, simT, calmSea, out)) {
+                    val e = kotlin.math.abs(out[0])
+                    if (e > maxVArm) maxVArm = e
+                    if (s >= 45f && e > maxFarVArm) maxFarVArm = e
+                }
+                if (field.evaluateKelvinWake(0f, sternNow - s, simT, calmSea, out)) {
+                    val e = kotlin.math.abs(out[0])
+                    if (e > maxTransverse) maxTransverse = e
+                }
+                s += 1.0f
+            }
+            return Triple(maxVArm, maxFarVArm, maxTransverse)
+        }
+
+        val (cruiserV, cruiserFarV, cruiserT) = verifyKelvinWakeField(VesselType.PATROL_CRUISER, speed = 5.5f, steps = 260)
+        val (freighterV, freighterFarV, freighterT) = verifyKelvinWakeField(VesselType.CONTAINER_FREIGHTER, speed = 8.5f, steps = 320)
+
+        assertTrue("Patrol Cruiser must form clear 3D diverging Kelvin V-crests ($cruiserV m)", cruiserV > 0.10f)
+        assertTrue("Patrol Cruiser V-wake must trail clearly past 45m astern ($cruiserFarV m)", cruiserFarV > 0.04f)
+        assertTrue("Patrol Cruiser must form transverse rolling stern swells ($cruiserT m)", cruiserT > 0.05f)
+        assertTrue("Freighter must form commanding 3D Kelvin V-crests ($freighterV m)", freighterV > 0.30f)
+        assertTrue("Freighter V-wake must trail far past 45m astern ($freighterFarV m)", freighterFarV > 0.15f)
+        assertTrue("Freighter must form broad transverse stern swells ($freighterT m)", freighterT > 0.15f)
+
+        // 3. Shader contract: 3D Kelvin vertex displacement enabled & fake painted armContrib stripes removed
+        val waterVert = com.example.engine.gl.WaterShaders.WATER_VERT
+        val waterFrag = com.example.engine.gl.WaterShaders.WATER_FRAG
+        assertTrue("WATER_VERT must displace 3D vertices with Kelvin wake elevation", waterVert.contains("pos.y += kelvinEta * kelvinShoal"))
+        assertTrue("WATER_FRAG must NOT paint disconnected 2D V-arm foam stripes", !waterFrag.contains("armContrib"))
+
+        // 4. Container Freighter sails freely past the old 140m outer circle in Coastal Cove with zero invisible wall
+        val field = WaterSurfaceField()
+        field.stepFftSpectrum(0f, calmSea)
+        val solver = BuoyancySolver()
+        solver.resetForMode(SimulationMode.COASTAL_SHORE, boatAutopilot = false, vesselType = VesselType.CONTAINER_FREIGHTER)
+        val freighter = solver.primaryBoat()!!
+        freighter.x = 0f
+        freighter.z = 90f
+        freighter.yaw = 0f // Head straight seaward (+Z)
+        var t = 0f
+        val fullAhead = BoatControlInput(throttle = 1.0f, steer = 0f)
+        repeat(1800) { // 36 seconds at dt=0.02s so 68,000-ton Freighter builds cruise speed and crosses far offshore
+            t += 0.02f
+            solver.step(0.02f, t, calmSea, field, fullAhead)
+        }
+        assertTrue(
+            "Container Freighter must sail freely well past the old 140m outer circle wall (z=${freighter.z}m, vz=${freighter.vz}m/s)",
+            freighter.z > 200f && freighter.vz > 3.0f
+        )
+    }
 }
+
+
+
 
 

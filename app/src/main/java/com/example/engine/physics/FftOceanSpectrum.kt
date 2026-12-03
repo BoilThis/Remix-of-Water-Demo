@@ -175,6 +175,16 @@ class FftOceanSpectrum {
     }
 
     /**
+     * Ensures the FFT wave grids are evaluated for [simTime] and [params] without repeating work
+     * if [step] already ran for the current frame.
+     */
+    fun ensureStepped(simTime: Float, params: SimulationParams, dt: Float = 0.016f) {
+        if (!steppedOnce || kotlin.math.abs(simTime - lastStepTime) > 1e-4f) {
+            step(simTime, params, dt)
+        }
+    }
+
+    /**
      * Rebuilds h0(k) JONSWAP base spectra when wind speed, wind direction, or wave height changes,
      * executes packed 64x64 2D Inverse FFTs, and advances temporal persistent advected foam.
      *

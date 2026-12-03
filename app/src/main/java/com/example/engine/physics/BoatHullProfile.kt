@@ -364,8 +364,8 @@ object BoatHullProfile {
         sternBubbleCount = 4,
         cameraFollowDistance = 39.0f,
         cameraFollowPivotY = 2.25f,
-        autopilotOrbitRadius = 22.0f,
-        autopilotCruiseSpeed = 4.6f,
+        autopilotOrbitRadius = 36.0f,
+        autopilotCruiseSpeed = 4.8f,
         captainHelm = CaptainHelmSpec(
             eyeLocalX = -0.42f,
             eyeLocalY = 3.90f,
@@ -434,8 +434,8 @@ object BoatHullProfile {
         sternBubbleCount = 8,
         cameraFollowDistance = 74.0f,
         cameraFollowPivotY = 4.80f,
-        autopilotOrbitRadius = 46.0f,
-        autopilotCruiseSpeed = 4.2f,
+        autopilotOrbitRadius = 76.0f,
+        autopilotCruiseSpeed = 4.8f,
         captainHelm = CaptainHelmSpec(
             eyeLocalX = 0f,
             eyeLocalY = 10.50f,

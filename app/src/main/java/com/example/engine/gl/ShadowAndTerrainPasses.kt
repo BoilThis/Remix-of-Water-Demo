@@ -51,18 +51,14 @@ internal class ShadowAndTerrainPasses(
 
         val anchorBoat = state.buoyancy.primaryBoat()
         val isSkyFly = params.cameraViewMode == CameraViewMode.SKY_FLY
-        // Tight camera-forward frustum maximizes shadow texel density (~3.7–7.4 cm/texel) across all tiers
-        val halfExtent = if (isSkyFly) {
-            (38f + (state.camera.camPos[1] - 12f).coerceIn(0f, 36f) * 0.55f).coerceIn(38f, 58f)
-        } else {
-            38f
-        }
+        // Adaptive camera-forward frustum boosts texel density at low altitude (down to ~2.1-4.3 cm/texel on close-up sand)
+        val halfExtent = computeShadowHalfExtent(isSkyFly, state.camera.camPos[1])
         val cullRadius = halfExtent + 16f
         val centerX: Float
         val centerZ: Float
         if (isSkyFly) {
             val lookY = state.camera.skyLookForward[1]
-            val tGround = if (lookY < -0.10f) (-state.camera.camPos[1] / lookY).coerceIn(8f, 56f) else 22f
+            val tGround = if (lookY < -0.10f) (-state.camera.camPos[1] / lookY).coerceIn(3.5f, 52f) else 18f
             centerX = (state.camera.camPos[0] + state.camera.skyLookForward[0] * tGround).coerceIn(-68f, 68f)
             centerZ = (state.camera.camPos[2] + state.camera.skyLookForward[2] * tGround).coerceIn(-64f, 44f)
         } else if (params.mode == SimulationMode.COASTAL_SHORE) {
@@ -103,7 +99,7 @@ internal class ShadowAndTerrainPasses(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthMask(true)
         GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
-        GLES30.glPolygonOffset(1.4f, 2.5f)
+        GLES30.glPolygonOffset(2.1f, 4.0f)
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
 
         // 1. Static & rigid shadow casters (Island seabed/cliffs, pier, headland rocks, boats & buoys)
@@ -345,13 +341,16 @@ internal class ShadowAndTerrainPasses(
         // Directional sun shadow map (unit 4)
         state.bindSunShadowUniforms(seabedProg, shadowTexUnit = 4)
 
-        // Dynamic swash & drying wet-sand hysteresis texture (unit 5)
-        val hasCoastalSwash = params.mode == SimulationMode.COASTAL_SHORE && state.swashTex != 0
+        // Dynamic swash & drying wet-sand hysteresis texture (unit 5) + baked coastal SDF (unit 7)
+        val hasCoastalSwash = params.mode == SimulationMode.COASTAL_SHORE && state.coastalTex != 0 && state.swashTex != 0
         GLES30.glUniform1i(state.uLoc(seabedProg, "uHasCoastalSwash"), if (hasCoastalSwash) 1 else 0)
         if (hasCoastalSwash) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.swashTex)
             GLES30.glUniform1i(state.uLoc(seabedProg, "uSwashTex"), 5)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE7)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.coastalTex)
+            GLES30.glUniform1i(state.uLoc(seabedProg, "uCoastalTex"), 7)
         }
         val hasBathy = params.mode == SimulationMode.COASTAL_SHORE && state.bathyTex != 0
         GLES30.glUniform1i(state.uLoc(seabedProg, "uHasBathyTex"), if (hasBathy) 1 else 0)
@@ -366,5 +365,23 @@ internal class ShadowAndTerrainPasses(
         GLES30.glBindVertexArray(0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    companion object {
+        /**
+         * Adaptive orthographic shadow frustum half-extent: tightens smoothly to 22m at low
+         * Sky Fly altitudes (<= 2m) for ~2.1–4.3 cm/texel close-up beach shadows, expanding
+         * smoothly to 38m at 12m altitude and 58m at high aerial viewpoints.
+         */
+        internal fun computeShadowHalfExtent(isSkyFly: Boolean, camY: Float): Float {
+            if (!isSkyFly) return 38f
+            return if (camY <= 12f) {
+                val t = ((camY - 2f) / 10f).coerceIn(0f, 1f)
+                val smooth = t * t * (3f - 2f * t)
+                22f + 16f * smooth
+            } else {
+                (38f + (camY - 12f).coerceIn(0f, 36f) * 0.55f).coerceIn(38f, 58f)
+            }
+        }
     }
 }

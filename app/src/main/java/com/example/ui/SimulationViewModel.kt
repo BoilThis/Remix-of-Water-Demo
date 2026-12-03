@@ -30,8 +30,7 @@ data class SimulationUiState(
     val touchMode: TouchMode = TouchMode.ORBIT_CAMERA,
     val telemetry: EngineTelemetry = EngineTelemetry(),
     val sheetExpanded: Boolean = false,
-    val activeTab: ControlTab = ControlTab.PRESETS,
-    val bannerMessage: String? = null
+    val activeTab: ControlTab = ControlTab.PRESETS
 )
 
 class SimulationViewModel : ViewModel() {
@@ -51,6 +50,7 @@ class SimulationViewModel : ViewModel() {
 
     fun selectMode(mode: SimulationMode) {
         val cur = _uiState.value.params
+        if (cur.mode == mode) return
         val targetPreset = when (mode) {
             SimulationMode.COASTAL_SHORE -> SimulationPreset.TROPICAL_COVE
             SimulationMode.OPEN_OCEAN -> SimulationPreset.OPEN_OCEAN
@@ -58,11 +58,35 @@ class SimulationViewModel : ViewModel() {
         }
         renderer.setBoatControl(0f, 0f)
         renderer.setSkyFlightControl(0f, 0f, 0f, false)
-        val nextParams = SimulationParams.forPreset(
+        val baseParams = SimulationParams.forPreset(
             preset = targetPreset,
             currentQuality = cur.qualityTier,
             autoQuality = cur.autoQualityEnabled,
             vesselType = cur.vesselType
+        )
+        // Preserve user atmosphere, lighting, cloud, water optics, and weather tuning across mode switches
+        val nextParams = baseParams.copy(
+            sunElevationDeg = cur.sunElevationDeg,
+            sunAzimuthDeg = cur.sunAzimuthDeg,
+            cloudCoverage = cur.cloudCoverage,
+            cloudType = cur.cloudType,
+            cloudAltitude = cur.cloudAltitude,
+            atmosphereHaze = cur.atmosphereHaze,
+            cloudShadowsEnabled = cur.cloudShadowsEnabled,
+            fresnelStrength = cur.fresnelStrength,
+            foamThreshold = cur.foamThreshold,
+            foamDecayTime = cur.foamDecayTime,
+            surfaceDetail = cur.surfaceDetail,
+            subsurfaceIntensity = cur.subsurfaceIntensity,
+            causticIntensity = cur.causticIntensity,
+            waterClarity = cur.waterClarity,
+            godRaysIntensity = cur.godRaysIntensity,
+            colorMode = cur.colorMode,
+            jerlov = cur.jerlov,
+            ssrEnabled = cur.ssrEnabled,
+            rainEnabled = cur.rainEnabled,
+            rainIntensity = cur.rainIntensity,
+            sprayEnabled = cur.sprayEnabled
         )
         applyParams(nextParams)
     }
@@ -110,12 +134,13 @@ class SimulationViewModel : ViewModel() {
         updateParams { it.copy(autoQualityEnabled = true) }
     }
 
-    /** Cycles Orbit -> Captain Helm -> Sky Free-Flight -> Waterline Split -> Underwater Dive camera views smoothly. */
+    /** Cycles Orbit -> Boat Chase -> Captain Helm -> Sky Free-Flight -> Waterline Split -> Underwater Dive camera views smoothly. */
     fun cycleCameraViewMode() {
         val cur = _uiState.value.params
         if (cur.mode == SimulationMode.PARTICLE_TANK) return
         val next = when (cur.cameraViewMode) {
-            CameraViewMode.ORBIT -> CameraViewMode.CAPTAIN_FPV
+            CameraViewMode.ORBIT -> CameraViewMode.BOAT_CHASE
+            CameraViewMode.BOAT_CHASE -> CameraViewMode.CAPTAIN_FPV
             CameraViewMode.CAPTAIN_FPV -> CameraViewMode.SKY_FLY
             CameraViewMode.SKY_FLY -> CameraViewMode.WATERLINE_SPLIT
             CameraViewMode.WATERLINE_SPLIT -> CameraViewMode.UNDERWATER
@@ -124,7 +149,12 @@ class SimulationViewModel : ViewModel() {
         if (cur.cameraViewMode == CameraViewMode.SKY_FLY && next != CameraViewMode.SKY_FLY) {
             renderer.setSkyFlightControl(0f, 0f, 0f, false)
         }
-        updateParams { it.copy(cameraViewMode = next) }
+        updateParams {
+            it.copy(
+                cameraViewMode = next,
+                followBoatCamera = next == CameraViewMode.BOAT_CHASE
+            )
+        }
         renderer.enqueue(EngineCommand.SetCameraViewMode(next))
     }
 
@@ -170,8 +200,20 @@ class SimulationViewModel : ViewModel() {
     }
 
     fun toggleFollowBoatCamera() {
-        if (_uiState.value.params.mode == SimulationMode.PARTICLE_TANK) return
-        updateParams { it.copy(followBoatCamera = !it.followBoatCamera) }
+        val cur = _uiState.value.params
+        if (cur.mode == SimulationMode.PARTICLE_TANK) return
+        val currentlyFollowing = cur.cameraViewMode == CameraViewMode.BOAT_CHASE || cur.followBoatCamera
+        val nextMode = if (currentlyFollowing) CameraViewMode.ORBIT else CameraViewMode.BOAT_CHASE
+        if (cur.cameraViewMode == CameraViewMode.SKY_FLY) {
+            renderer.setSkyFlightControl(0f, 0f, 0f, false)
+        }
+        updateParams {
+            it.copy(
+                cameraViewMode = nextMode,
+                followBoatCamera = !currentlyFollowing
+            )
+        }
+        renderer.enqueue(EngineCommand.SetCameraViewMode(nextMode, preserveFromChase = currentlyFollowing))
     }
 
     /**
@@ -225,7 +267,7 @@ class SimulationViewModel : ViewModel() {
 
     fun resetCamera() {
         renderer.setSkyFlightControl(0f, 0f, 0f, false)
-        updateParams { it.copy(cameraViewMode = CameraViewMode.ORBIT) }
+        updateParams { it.copy(cameraViewMode = CameraViewMode.ORBIT, followBoatCamera = false) }
         renderer.enqueue(EngineCommand.ResetCamera)
     }
 

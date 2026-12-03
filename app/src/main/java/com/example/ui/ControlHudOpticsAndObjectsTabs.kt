@@ -51,197 +51,251 @@ import com.example.ui.theme.ShallowReefTeal
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal enum class OpticsSubSection {
+    SKY,
+    CLOUDS,
+    WATER
+}
+
+@Composable
+internal fun OpticsSubTabBar(
+    activeSection: OpticsSubSection,
+    onSelectSection: (OpticsSubSection) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val sections = listOf(
+            Triple(OpticsSubSection.SKY, stringResource(R.string.optics_tab_sky), "optics_subtab_sky"),
+            Triple(OpticsSubSection.CLOUDS, stringResource(R.string.optics_tab_clouds), "optics_subtab_clouds"),
+            Triple(OpticsSubSection.WATER, stringResource(R.string.optics_tab_water), "optics_subtab_water")
+        )
+        sections.forEach { (section, label, tag) ->
+            val selected = activeSection == section
+            Surface(
+                color = if (selected) OceanicCyan.copy(alpha = 0.22f) else AbyssalSlate.copy(alpha = 0.56f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (selected) OceanicCyan else GlassHairlineBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag(tag)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelectSection(section) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) OceanicCyan else SeaMist,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun OpticsTabContent(
     params: SimulationParams,
+    activeSection: OpticsSubSection,
     onUpdateParams: ((SimulationParams) -> SimulationParams) -> Unit
 ) {
-    // 1. Sky & 24-Hour Atmosphere Section
-    SectionHeaderText(text = stringResource(R.string.section_sky_atmosphere))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        val presetsTod = listOf(
-            Triple("Dawn", "tod_dawn_button", Triple(3f, 92f, 0.54f)),
-            Triple("Noon", "tod_noon_button", Triple(54f, 195f, 0.34f)),
-            Triple("Golden", "tod_golden_button", Triple(8f, 228f, 0.62f)),
-            Triple("Dusk", "tod_dusk_button", Triple(-2.5f, 248f, 0.66f)),
-            Triple("Night", "tod_night_button", Triple(-13f, 275f, 0.38f))
-        )
-        presetsTod.forEach { (label, tag, cfg) ->
-            val selected = abs(params.sunElevationDeg - cfg.first) < 4.5f
-            OpticsChoiceChip(
-                label = label,
-                selected = selected,
-                accentColor = if (cfg.first < 0f) ShallowReefTeal else BuoySafetyAmber,
-                testTag = tag,
-                onClick = {
+    when (activeSection) {
+        OpticsSubSection.SKY -> {
+            SectionHeaderText(text = stringResource(R.string.section_sky_atmosphere))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val presetsTod = listOf(
+                    Triple("Dawn", "tod_dawn_button", Triple(3f, 92f, 0.54f)),
+                    Triple("Noon", "tod_noon_button", Triple(54f, 195f, 0.34f)),
+                    Triple("Golden", "tod_golden_button", Triple(8f, 228f, 0.62f)),
+                    Triple("Dusk", "tod_dusk_button", Triple(-2.5f, 248f, 0.66f)),
+                    Triple("Night", "tod_night_button", Triple(-13f, 275f, 0.38f))
+                )
+                presetsTod.forEach { (label, tag, cfg) ->
+                    val selected = abs(params.sunElevationDeg - cfg.first) < 4.5f
+                    OpticsChoiceChip(
+                        label = label,
+                        selected = selected,
+                        accentColor = if (cfg.first < 0f) ShallowReefTeal else BuoySafetyAmber,
+                        testTag = tag,
+                        onClick = {
+                            onUpdateParams {
+                                it.copy(
+                                    sunElevationDeg = cfg.first,
+                                    sunAzimuthDeg = cfg.second,
+                                    atmosphereHaze = cfg.third
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+
+            val sunPhase = when {
+                params.sunElevationDeg < -6f -> "Night"
+                params.sunElevationDeg < 3f -> "Twilight"
+                params.sunElevationDeg < 15f -> "Golden"
+                else -> "Day"
+            }
+            ParamSliderRow(
+                label = stringResource(R.string.label_sun_elevation),
+                valueText = "${params.sunElevationDeg.roundToInt()}° · $sunPhase",
+                value = params.sunElevationDeg,
+                range = -18f..80f,
+                testTag = "slider_sun_elevation",
+                onValueChange = { v -> onUpdateParams { it.copy(sunElevationDeg = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_sun_azimuth),
+                valueText = "${params.sunAzimuthDeg.roundToInt()}°",
+                value = params.sunAzimuthDeg,
+                range = 0f..360f,
+                testTag = "slider_sun_azimuth",
+                onValueChange = { v -> onUpdateParams { it.copy(sunAzimuthDeg = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_atmosphere_haze),
+                valueText = "${(params.atmosphereHaze * 100).roundToInt()}%",
+                value = params.atmosphereHaze,
+                range = 0.0f..1.0f,
+                testTag = "slider_atmosphere_haze",
+                onValueChange = { v -> onUpdateParams { it.copy(atmosphereHaze = v) } }
+            )
+        }
+
+        OpticsSubSection.CLOUDS -> {
+            SectionHeaderText(text = stringResource(R.string.section_volumetric_clouds))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CloudType.entries.forEach { type ->
+                    val selected = params.cloudType == type
+                    OpticsChoiceChip(
+                        label = type.label,
+                        selected = selected,
+                        accentColor = OceanicCyan,
+                        testTag = "cloud_type_${type.name.lowercase()}_button",
+                        onClick = { onUpdateParams { it.copy(cloudType = type) } }
+                    )
+                }
+            }
+            ParamSliderRow(
+                label = stringResource(R.string.label_cloud_coverage),
+                valueText = "${(params.cloudCoverage * 100).roundToInt()}%",
+                value = params.cloudCoverage,
+                range = 0.0f..1.0f,
+                testTag = "slider_cloud_coverage",
+                onValueChange = { v -> onUpdateParams { it.copy(cloudCoverage = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_cloud_altitude),
+                valueText = "${(params.cloudAltitude * 100).roundToInt()}%",
+                value = params.cloudAltitude,
+                range = 0.0f..1.0f,
+                testTag = "slider_cloud_altitude",
+                onValueChange = { v -> onUpdateParams { it.copy(cloudAltitude = v) } }
+            )
+            ToggleRow(
+                label = stringResource(R.string.label_cloud_shadows),
+                checked = params.cloudShadowsEnabled,
+                testTag = "switch_cloud_shadows",
+                onCheckedChange = { on -> onUpdateParams { it.copy(cloudShadowsEnabled = on) } }
+            )
+        }
+
+        OpticsSubSection.WATER -> {
+            SectionHeaderText(text = stringResource(R.string.section_water_optics))
+            ParamSliderRow(
+                label = stringResource(R.string.label_fresnel),
+                valueText = "${(params.fresnelStrength * 100).roundToInt()}%",
+                value = params.fresnelStrength,
+                range = 0.2f..1.4f,
+                testTag = "slider_fresnel",
+                onValueChange = { v -> onUpdateParams { it.copy(fresnelStrength = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_surface_detail),
+                valueText = "${(params.surfaceDetail * 100).roundToInt()}%",
+                value = params.surfaceDetail,
+                range = 0.0f..1.0f,
+                testTag = "slider_surface_detail",
+                onValueChange = { v -> onUpdateParams { it.copy(surfaceDetail = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_foam_threshold),
+                valueText = "${((1f - params.foamThreshold) * 100).roundToInt()}%",
+                value = 1f - params.foamThreshold,
+                range = 0.08f..0.85f,
+                testTag = "slider_foam_lace",
+                onValueChange = { v -> onUpdateParams { it.copy(foamThreshold = (1f - v).coerceIn(0.15f, 0.92f)) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_sss),
+                valueText = "${(params.subsurfaceIntensity * 100).roundToInt()}%",
+                value = params.subsurfaceIntensity,
+                range = 0f..1.5f,
+                testTag = "slider_sss",
+                onValueChange = { v -> onUpdateParams { it.copy(subsurfaceIntensity = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_caustics),
+                valueText = "${(params.causticIntensity * 100).roundToInt()}%",
+                value = params.causticIntensity,
+                range = 0f..1.8f,
+                testTag = "slider_caustics",
+                onValueChange = { v -> onUpdateParams { it.copy(causticIntensity = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_water_clarity),
+                valueText = "${(params.waterClarity * 100).roundToInt()}%",
+                value = params.waterClarity,
+                range = 0.2f..1.0f,
+                testTag = "slider_water_clarity",
+                onValueChange = { v -> onUpdateParams { it.copy(waterClarity = v) } }
+            )
+            ParamSliderRow(
+                label = stringResource(R.string.label_god_rays),
+                valueText = "${(params.godRaysIntensity * 100).roundToInt()}%",
+                value = params.godRaysIntensity,
+                range = 0f..1.5f,
+                testTag = "slider_god_rays",
+                onValueChange = { v -> onUpdateParams { it.copy(godRaysIntensity = v) } }
+            )
+            ToggleRow(
+                label = stringResource(R.string.label_jerlov),
+                checked = params.colorMode == WaterColorMode.JERLOV,
+                testTag = "switch_jerlov",
+                onCheckedChange = { on ->
                     onUpdateParams {
-                        it.copy(
-                            sunElevationDeg = cfg.first,
-                            sunAzimuthDeg = cfg.second,
-                            atmosphereHaze = cfg.third
-                        )
+                        it.copy(colorMode = if (on) WaterColorMode.JERLOV else WaterColorMode.ARTIST)
                     }
                 }
             )
-        }
-    }
-
-    val sunPhase = when {
-        params.sunElevationDeg < -6f -> "Night"
-        params.sunElevationDeg < 3f -> "Twilight"
-        params.sunElevationDeg < 15f -> "Golden"
-        else -> "Day"
-    }
-    ParamSliderRow(
-        label = stringResource(R.string.label_sun_elevation),
-        valueText = "${params.sunElevationDeg.roundToInt()}° · $sunPhase",
-        value = params.sunElevationDeg,
-        range = -18f..80f,
-        testTag = "slider_sun_elevation",
-        onValueChange = { v -> onUpdateParams { it.copy(sunElevationDeg = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_sun_azimuth),
-        valueText = "${params.sunAzimuthDeg.roundToInt()}°",
-        value = params.sunAzimuthDeg,
-        range = 0f..360f,
-        testTag = "slider_sun_azimuth",
-        onValueChange = { v -> onUpdateParams { it.copy(sunAzimuthDeg = v) } }
-    )
-
-    HorizontalDivider(color = GlassHairlineBorder.copy(alpha = 0.65f))
-
-    // 2. Volumetric Clouds Section
-    SectionHeaderText(text = stringResource(R.string.section_volumetric_clouds))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        CloudType.entries.forEach { type ->
-            val selected = params.cloudType == type
-            OpticsChoiceChip(
-                label = type.label,
-                selected = selected,
-                accentColor = OceanicCyan,
-                testTag = "cloud_type_${type.name.lowercase()}_button",
-                onClick = { onUpdateParams { it.copy(cloudType = type) } }
+            ToggleRow(
+                label = stringResource(R.string.label_ssr),
+                checked = params.ssrEnabled,
+                testTag = "switch_ssr",
+                onCheckedChange = { on -> onUpdateParams { it.copy(ssrEnabled = on) } }
             )
         }
     }
-    ParamSliderRow(
-        label = stringResource(R.string.label_cloud_coverage),
-        valueText = "${(params.cloudCoverage * 100).roundToInt()}%",
-        value = params.cloudCoverage,
-        range = 0.0f..1.0f,
-        testTag = "slider_cloud_coverage",
-        onValueChange = { v -> onUpdateParams { it.copy(cloudCoverage = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_cloud_altitude),
-        valueText = "${(params.cloudAltitude * 100).roundToInt()}%",
-        value = params.cloudAltitude,
-        range = 0.0f..1.0f,
-        testTag = "slider_cloud_altitude",
-        onValueChange = { v -> onUpdateParams { it.copy(cloudAltitude = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_atmosphere_haze),
-        valueText = "${(params.atmosphereHaze * 100).roundToInt()}%",
-        value = params.atmosphereHaze,
-        range = 0.0f..1.0f,
-        testTag = "slider_atmosphere_haze",
-        onValueChange = { v -> onUpdateParams { it.copy(atmosphereHaze = v) } }
-    )
-    ToggleRow(
-        label = stringResource(R.string.label_cloud_shadows),
-        checked = params.cloudShadowsEnabled,
-        testTag = "switch_cloud_shadows",
-        onCheckedChange = { on -> onUpdateParams { it.copy(cloudShadowsEnabled = on) } }
-    )
-
-    HorizontalDivider(color = GlassHairlineBorder.copy(alpha = 0.65f))
-
-    // 3. Water Optics Section
-    SectionHeaderText(text = stringResource(R.string.section_water_optics))
-    ParamSliderRow(
-        label = stringResource(R.string.label_fresnel),
-        valueText = "${(params.fresnelStrength * 100).roundToInt()}%",
-        value = params.fresnelStrength,
-        range = 0.2f..1.4f,
-        testTag = "slider_fresnel",
-        onValueChange = { v -> onUpdateParams { it.copy(fresnelStrength = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_surface_detail),
-        valueText = "${(params.surfaceDetail * 100).roundToInt()}%",
-        value = params.surfaceDetail,
-        range = 0.0f..1.0f,
-        testTag = "slider_surface_detail",
-        onValueChange = { v -> onUpdateParams { it.copy(surfaceDetail = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_foam_threshold),
-        valueText = "${((1f - params.foamThreshold) * 100).roundToInt()}%",
-        value = 1f - params.foamThreshold,
-        range = 0.08f..0.85f,
-        testTag = "slider_foam_lace",
-        onValueChange = { v -> onUpdateParams { it.copy(foamThreshold = (1f - v).coerceIn(0.15f, 0.92f)) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_sss),
-        valueText = "${(params.subsurfaceIntensity * 100).roundToInt()}%",
-        value = params.subsurfaceIntensity,
-        range = 0f..1.5f,
-        testTag = "slider_sss",
-        onValueChange = { v -> onUpdateParams { it.copy(subsurfaceIntensity = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_caustics),
-        valueText = "${(params.causticIntensity * 100).roundToInt()}%",
-        value = params.causticIntensity,
-        range = 0f..1.8f,
-        testTag = "slider_caustics",
-        onValueChange = { v -> onUpdateParams { it.copy(causticIntensity = v) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_water_clarity),
-        valueText = "${(params.waterClarity * 100).roundToInt()}%",
-        value = params.waterClarity,
-        range = 0.2f..1.0f,
-        testTag = "slider_water_clarity",
-        onValueChange = { v -> onUpdateParams { it.copy(waterClarity = v) } }
-    )
-    ToggleRow(
-        label = stringResource(R.string.label_jerlov),
-        checked = params.colorMode == WaterColorMode.JERLOV,
-        testTag = "switch_jerlov",
-        onCheckedChange = { on ->
-            onUpdateParams {
-                it.copy(colorMode = if (on) WaterColorMode.JERLOV else WaterColorMode.ARTIST)
-            }
-        }
-    )
-    ToggleRow(
-        label = stringResource(R.string.label_ssr),
-        checked = params.ssrEnabled,
-        testTag = "switch_ssr",
-        onCheckedChange = { on -> onUpdateParams { it.copy(ssrEnabled = on) } }
-    )
-    ParamSliderRow(
-        label = stringResource(R.string.label_god_rays),
-        valueText = "${(params.godRaysIntensity * 100).roundToInt()}%",
-        value = params.godRaysIntensity,
-        range = 0f..1.5f,
-        testTag = "slider_god_rays",
-        onValueChange = { v -> onUpdateParams { it.copy(godRaysIntensity = v) } }
-    )
 }
 
 @Composable
@@ -288,12 +342,6 @@ internal fun ObjectsTabContent(
                 Text(stringResource(R.string.action_drop_prop))
             }
         }
-        ToggleRow(
-            label = stringResource(R.string.action_toggle_paddle),
-            checked = params.paddleEnabled,
-            testTag = "objects_switch_paddle",
-            onCheckedChange = { on -> onUpdateParams { it.copy(paddleEnabled = on) } }
-        )
     } else {
         // Active Vessel Fleet Selector (2x2 Maritime Glass grid)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

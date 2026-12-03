@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DirectionsBoat
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Flight
-import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -199,10 +198,8 @@ internal fun QuickActionRail(
     state: SimulationUiState,
     onToggleTouchMode: () -> Unit,
     onCycleCameraViewMode: () -> Unit,
-    onToggleFollowBoat: () -> Unit,
     onDropProp: () -> Unit,
     onToggleBoatOrPaddle: () -> Unit,
-    onToggleRain: () -> Unit,
     onTogglePause: () -> Unit,
     onResetScene: () -> Unit,
     modifier: Modifier = Modifier
@@ -224,6 +221,7 @@ internal fun QuickActionRail(
 
         if (!isTank) {
             val camIcon = when (state.params.cameraViewMode) {
+                CameraViewMode.BOAT_CHASE -> Icons.Filled.MyLocation
                 CameraViewMode.CAPTAIN_FPV -> Icons.Filled.Explore
                 CameraViewMode.SKY_FLY -> Icons.Filled.Flight
                 CameraViewMode.WATERLINE_SPLIT -> Icons.Filled.Water
@@ -236,15 +234,6 @@ internal fun QuickActionRail(
                 activeColor = ShallowReefTeal,
                 testTag = "quick_camera_dive_button",
                 onClick = onCycleCameraViewMode
-            )
-
-            QuickToolButton(
-                icon = Icons.Filled.MyLocation,
-                contentDescription = stringResource(R.string.cd_follow_boat),
-                active = state.params.followBoatCamera,
-                activeColor = ShallowReefTeal,
-                testTag = "quick_follow_boat_button",
-                onClick = onToggleFollowBoat
             )
         }
 
@@ -266,17 +255,6 @@ internal fun QuickActionRail(
             testTag = "quick_boat_paddle_button",
             onClick = onToggleBoatOrPaddle
         )
-
-        if (!isTank) {
-            QuickToolButton(
-                icon = Icons.Filled.Grain,
-                contentDescription = stringResource(R.string.cd_toggle_rain),
-                active = state.params.rainEnabled,
-                activeColor = OceanicCyan,
-                testTag = "quick_rain_button",
-                onClick = onToggleRain
-            )
-        }
 
         QuickToolButton(
             icon = if (state.params.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
@@ -340,6 +318,7 @@ internal fun GestureHintPill(
         cameraViewMode == CameraViewMode.SKY_FLY -> stringResource(R.string.hint_sky_fly)
         touchMode == TouchMode.STIR_WATER && mode == SimulationMode.PARTICLE_TANK -> stringResource(R.string.hint_stir_tank)
         touchMode == TouchMode.STIR_WATER -> stringResource(R.string.hint_stir_ocean)
+        cameraViewMode == CameraViewMode.BOAT_CHASE -> stringResource(R.string.hint_boat_chase)
         cameraViewMode == CameraViewMode.CAPTAIN_FPV -> stringResource(R.string.hint_captain)
         cameraViewMode == CameraViewMode.WATERLINE_SPLIT -> stringResource(R.string.hint_split)
         cameraViewMode == CameraViewMode.UNDERWATER -> stringResource(R.string.hint_dive)

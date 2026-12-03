@@ -1,20 +1,36 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.gl.OrbitCamera
 import com.example.engine.model.CameraViewMode
+import com.example.engine.model.CloudType
+import com.example.engine.model.JerlovType
 import com.example.engine.model.PropKind
 import com.example.engine.model.SimulationMode
 import com.example.engine.model.SimulationParams
 import com.example.engine.model.SimulationPreset
 import com.example.engine.model.VesselType
+import com.example.engine.model.WaterColorMode
 import com.example.engine.physics.BoatHullProfile
 import com.example.engine.physics.BuoyantBody
 import com.example.engine.physics.WaterSurfaceField
+import com.example.ui.ControlHud
 import com.example.ui.SimulationViewModel
+import com.example.ui.theme.TideForgeTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +42,9 @@ import kotlin.math.sin
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
 
   @Test
   fun `read string from context`() {
@@ -194,5 +213,127 @@ class ExampleRobolectricTest {
     camera.applyViewMode(CameraViewMode.ORBIT, SimulationMode.COASTAL_SHORE)
     camera.update(0.016f, 0f, params, surface)
     assertEquals(OrbitCamera.FAR_PLANE, camera.farPlane, 1e-3f)
+  }
+
+  @Test
+  fun `viewModel selectMode preserves lighting optics and rain while selectPreset applies preset look`() {
+    val vm = SimulationViewModel()
+    vm.updateParams {
+      it.copy(
+        sunElevationDeg = 6.5f,
+        sunAzimuthDeg = 242f,
+        cloudCoverage = 0.77f,
+        cloudType = CloudType.CUMULUS,
+        atmosphereHaze = 0.71f,
+        waterClarity = 0.55f,
+        colorMode = WaterColorMode.JERLOV,
+        jerlov = JerlovType.III,
+        ssrEnabled = false,
+        rainEnabled = true,
+        rainIntensity = 0.9f
+      )
+    }
+
+    vm.selectMode(SimulationMode.OPEN_OCEAN)
+    val ocean = vm.uiState.value.params
+    assertEquals(SimulationMode.OPEN_OCEAN, ocean.mode)
+    assertEquals(6.5f, ocean.sunElevationDeg, 1e-4f)
+    assertEquals(242f, ocean.sunAzimuthDeg, 1e-4f)
+    assertEquals(0.77f, ocean.cloudCoverage, 1e-4f)
+    assertEquals(CloudType.CUMULUS, ocean.cloudType)
+    assertEquals(0.71f, ocean.atmosphereHaze, 1e-4f)
+    assertEquals(0.55f, ocean.waterClarity, 1e-4f)
+    assertEquals(WaterColorMode.JERLOV, ocean.colorMode)
+    assertEquals(JerlovType.III, ocean.jerlov)
+    assertFalse(ocean.ssrEnabled)
+    assertTrue(ocean.rainEnabled)
+
+    vm.selectMode(SimulationMode.PARTICLE_TANK)
+    assertEquals(SimulationMode.PARTICLE_TANK, vm.uiState.value.params.mode)
+    vm.selectMode(SimulationMode.COASTAL_SHORE)
+    val returnedCoast = vm.uiState.value.params
+    assertEquals(SimulationMode.COASTAL_SHORE, returnedCoast.mode)
+    assertEquals(6.5f, returnedCoast.sunElevationDeg, 1e-4f)
+    assertTrue(returnedCoast.rainEnabled)
+
+    // Selecting an explicit preset card overrides with that preset's curated atmosphere
+    vm.selectPreset(SimulationPreset.ATLANTIC_STORM)
+    val storm = vm.uiState.value.params
+    assertEquals(SimulationPreset.ATLANTIC_STORM, storm.activePreset)
+    assertEquals(14f, storm.sunElevationDeg, 1e-4f)
+    assertEquals(CloudType.AUTO, storm.cloudType)
+    assertTrue(storm.ssrEnabled)
+  }
+
+  @Test
+  fun `controlHud declutters right rail segments optics subtabs and removes duplicate tank paddle`() {
+    val vm = SimulationViewModel()
+    composeTestRule.setContent {
+      val state by vm.uiState.collectAsState()
+      TideForgeTheme {
+        ControlHud(
+          state = state,
+          onSelectMode = vm::selectMode,
+          onSelectPreset = vm::selectPreset,
+          onSelectVessel = vm::selectVessel,
+          onUpdateParams = vm::updateParams,
+          onCycleQuality = vm::cycleQualityTier,
+          onSetQuality = vm::setQualityTier,
+          onEnableAutoQuality = vm::enableAutoQuality,
+          onCycleCameraViewMode = vm::cycleCameraViewMode,
+          onToggleTouchMode = vm::toggleTouchMode,
+          onSpawnProp = vm::spawnProp,
+          onClearProps = vm::clearProps,
+          onToggleBoat = vm::toggleBoatAutopilot,
+          onToggleAnchor = vm::toggleBoatAnchor,
+          onToggleFollowBoat = vm::toggleFollowBoatCamera,
+          onBoatControl = vm::onBoatControl,
+          onSkyFlightControl = vm::onSkyFlightControl,
+          onTogglePaddle = vm::togglePaddle,
+          onTogglePause = vm::togglePause,
+          onResetScene = vm::resetScene,
+          onToggleSheet = vm::toggleSheet,
+          onSelectTab = vm::selectTab
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    // Streamlined 6-button quick rail omits removed rain and follow-boat rail icons
+    assertTrue(composeTestRule.onAllNodesWithTag("quick_rain_button").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("quick_follow_boat_button").fetchSemanticsNodes().isEmpty())
+    composeTestRule.onNodeWithTag("quick_pause_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("hud_version_badge", useUnmergedTree = true)
+      .assertIsDisplayed()
+      .assertTextContains("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+
+    // Expand sheet, verify What's New release notes dialog opens and closes cleanly
+    composeTestRule.onNodeWithTag("toggle_controls_sheet_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("release_notes_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("release_notes_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("release_notes_done_button").performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(composeTestRule.onAllNodesWithTag("release_notes_dialog").fetchSemanticsNodes().isEmpty())
+
+    // Switch through the 3 Optics sub-tabs
+    composeTestRule.onNodeWithTag("tab_optics_button").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("tod_dawn_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("optics_subtab_clouds").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("slider_cloud_coverage").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("optics_subtab_water").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("slider_fresnel").performScrollTo().assertIsDisplayed()
+
+    // Switch to Particle Tank and confirm duplicate objects_switch_paddle is removed
+    composeTestRule.onNodeWithTag("mode_tank_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tab_objects_button").performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(composeTestRule.onAllNodesWithTag("objects_switch_paddle").fetchSemanticsNodes().isEmpty())
   }
 }

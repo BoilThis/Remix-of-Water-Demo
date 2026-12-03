@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -27,6 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.engine.model.QualityTier
 import com.example.engine.model.SimulationMode
@@ -44,8 +46,57 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PresetsTabContent(
     activePreset: SimulationPreset,
-    onSelectPreset: (SimulationPreset) -> Unit
+    onSelectPreset: (SimulationPreset) -> Unit,
+    onOpenReleaseNotes: () -> Unit
 ) {
+    Surface(
+        color = OceanicCyan.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, OceanicCyan.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("release_notes_button")
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenReleaseNotes)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.NewReleases,
+                contentDescription = null,
+                tint = OceanicCyan,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(
+                        R.string.release_notes_card_title,
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = IceWhite,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = stringResource(R.string.release_notes_card_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SeaMist
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = OceanicCyan,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+
     val items = listOf(
         Triple(SimulationPreset.TROPICAL_COVE, R.string.preset_tropical_cove, R.string.preset_tropical_cove_desc),
         Triple(SimulationPreset.GOLDEN_HOUR, R.string.preset_golden_hour, R.string.preset_golden_hour_desc),

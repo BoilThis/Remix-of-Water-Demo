@@ -219,13 +219,15 @@ class BuoyancySolver {
             surface = surface
         )
 
-        // Integrate active fine spray droplets & rising 3D underwater bubbles
+        // Integrate active fine spray droplets, aerodynamic wind-sheared mist, splashdown ripples & 3D bubbles
         sprayEmitter.integrateParticles(
             dt = dt,
             simTime = simTime,
             windDirX = windDirX,
             windDirZ = windDirZ,
-            windSpeed = params.windSpeed
+            windSpeed = params.windSpeed,
+            params = params,
+            surface = surface
         )
 
         syncShadowCasters()
@@ -272,6 +274,27 @@ class BuoyancySolver {
         strength: Float
     ) {
         sprayEmitter.emitRockSurfPlume(x, y, z, dirX, dirZ, mistCount, dropletCount, strength)
+    }
+
+    fun emitImpactSprayStages(
+        x: Float,
+        y: Float,
+        z: Float,
+        outX: Float,
+        outZ: Float,
+        launchVy: Float,
+        launchHoriz: Float,
+        spanWidth: Float,
+        dropletCount: Int,
+        mistCount: Int
+    ) {
+        sprayEmitter.emitImpactSprayStages(
+            x = x, y = y, z = z,
+            outX = outX, outZ = outZ,
+            launchVy = launchVy, launchHoriz = launchHoriz,
+            spanWidth = spanWidth,
+            dropletCount = dropletCount, mistCount = mistCount
+        )
     }
 
     fun emitUnderwaterBubbles(x: Float, y: Float, z: Float, count: Int) {

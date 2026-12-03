@@ -3,6 +3,7 @@ package com.example.engine.physics
 import com.example.engine.model.PropKind
 import com.example.engine.model.SimulationParams
 import com.example.engine.model.WaterSample
+import com.example.engine.model.SimulationMode
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.max
@@ -12,6 +13,7 @@ internal class BuoyancySubmergedDynamics(
     private val sprayEmitter: BuoyancySprayEmitter,
     private val hullSprayEvaluator: HullStationSprayEvaluator
 ) {
+    private val scratchCoastalFlow = FloatArray(5)
 
     fun stepSubmergedDynamics(
         body: BuoyantBody,
@@ -139,6 +141,17 @@ internal class BuoyancySubmergedDynamics(
             body.vYaw *= (1f - 2.4f * dt).coerceAtLeast(0.2f)
         }
 
+        // Real shallow-water swash/backwash horizontal current drag in Coastal Shore mode
+        if (params.mode == SimulationMode.COASTAL_SHORE && !body.anchored && !(isBoat && params.boatAutopilot)) {
+            surface.sampleCoastalFlow(body.x, body.z, scratchCoastalFlow)
+            val sweDepth = scratchCoastalFlow[0]
+            if (sweDepth > 0.02f) {
+                val flowCouple = if (isBoat) (0.55f / weightInertia) else 1.25f
+                body.vx += (scratchCoastalFlow[1] - body.vx) * (flowCouple * dt).coerceAtMost(0.32f)
+                body.vz += (scratchCoastalFlow[2] - body.vz) * (flowCouple * dt).coerceAtMost(0.32f)
+            }
+        }
+
         // Sand beaching friction, inland stop, and reverse-off recovery
         val beachPitchHint = MarineCollisionSolver.applyShoreBeaching(body, dt, avgWaterY, params, surface)
 
@@ -224,7 +237,9 @@ internal class BuoyancySubmergedDynamics(
             sqrt(dx * dx + dz * dz)
         }
         body.wakeTimer += dt
-        if (horizSpeed > 0.55f && (distMoved >= hydro.sternStepMeters || body.wakeTimer >= 0.24f)) {
+        if (horizSpeed > 0.55f &&
+            (distMoved >= hydro.sternStepMeters || (body.wakeTimer >= 0.75f && distMoved >= hydro.sternStepMeters * 0.45f))
+        ) {
             body.wakeTimer = 0f
             body.lastWakeX = sternX
             body.lastWakeZ = sternZ
@@ -238,7 +253,10 @@ internal class BuoyancySubmergedDynamics(
                 simTime = simTime,
                 speedNorm = hydro.foamEnergy,
                 widthScale = hydro.widthScale,
-                persistScale = hydro.persistScale
+                persistScale = hydro.persistScale,
+                shipSpeedMps = horizSpeed,
+                halfBeamMeters = hydro.halfBeamMeters,
+                kelvinAmpMeters = hydro.kelvinAmpMeters
             )
             if (params.sprayEnabled && horizSpeed > 1.2f && !body.isGrounded) {
                 sprayEmitter.emitUnderwaterBubbles(sternX, stern.height - spec.draftDepth * 1.05f, sternZ, count = spec.sternBubbleCount)
@@ -295,10 +313,13 @@ internal class BuoyancySubmergedDynamics(
             emitter = sprayEmitter
         )
 
+        // Track live bow wave-plunge velocity (dot(eta_wave) - dot(y_hull_bow)) for Archimedes plunge-wake amplification
+        val bowVertVel = body.vy + body.vPitch * body.halfLength
+        val relativePlunge = max(0f, bowWaveRise - bowVertVel)
+        body.bowPlungeSpeed = relativePlunge
+
         // Natural physics-gated bow spray on real wave crest impacts
         if (params.sprayEnabled && horizSpeed > 1.8f && !body.isGrounded && body.sprayCooldown <= 0f) {
-            val bowVertVel = body.vy + body.vPitch * body.halfLength
-            val relativePlunge = max(0f, bowWaveRise - bowVertVel)
             val waveSlopeBump = max(0f, bow.height - avgWaterY)
             val seaStateEnergy = params.waveHeight * 0.65f + params.windSpeed * 0.025f
             val plungeImpact = relativePlunge + waveSlopeBump * 1.6f

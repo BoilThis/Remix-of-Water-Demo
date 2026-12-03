@@ -24,7 +24,7 @@ sealed interface EngineCommand {
     data class Zoom(val scale: Float) : EngineCommand
     data class Stir(val normX: Float, val normY: Float, val dxNorm: Float, val dyNorm: Float) : EngineCommand
     data class SpawnProp(val kind: PropKind) : EngineCommand
-    data class SetCameraViewMode(val mode: CameraViewMode) : EngineCommand
+    data class SetCameraViewMode(val mode: CameraViewMode, val preserveFromChase: Boolean = false) : EngineCommand
     data object ClearProps : EngineCommand
     data object ResetScene : EngineCommand
     data object ResetCamera : EngineCommand
@@ -99,6 +99,7 @@ class WaterEngineRenderer(
         state.initInstancedPbfVbo()
         state.initInstancedSprayVbo()
         state.initSpraySheetMesh()
+        state.initImpactCurtainMesh()
         state.initWeatherBuffer()
         scenery.initRainDrops()
         state.initFftTextures()
@@ -143,7 +144,7 @@ class WaterEngineRenderer(
         val now = System.nanoTime()
         val rawDt = if (lastFrameNanos == 0L) 0.016f else ((now - lastFrameNanos) * 1e-9f)
         lastFrameNanos = now
-        val dt = rawDt.coerceIn(0.001f, 0.033f)
+        val dt = rawDt.coerceIn(0.001f, 0.050f)
 
         val params = latestParams
         val tierChangedByGovernor = state.governor.recordFrame(rawDt, params.autoQualityEnabled, params.qualityTier)
@@ -180,7 +181,7 @@ class WaterEngineRenderer(
             if (!params.paused) {
                 val helmInput = BoatControlInput(throttle = boatThrottle, steer = boatSteer)
                 val obstacles = if (params.mode == SimulationMode.COASTAL_SHORE) CovePlacements.coveRockObstacles else emptyList()
-                // Deterministic fixed-cadence substeps (<= 1/60s) for stable buoyancy & spray kinematics
+                // 1. Deterministic fixed-cadence substeps (<= 1/60s) for vessel buoyancy, wake drift & rain
                 val subSteps = (scaledDt / (1f / 60f)).toInt().coerceIn(1, 4)
                 val stepDt = scaledDt / subSteps
                 var stepTime = state.simTime - scaledDt
@@ -188,46 +189,15 @@ class WaterEngineRenderer(
                     stepTime += stepDt
                     state.buoyancy.step(stepDt, stepTime, params, state.waterSurface, helmInput, obstacles)
                     state.waterSurface.stepWakeDrift(stepDt, params)
-                    scenery.stepCoastalRockSplashes(stepDt, params)
                     scenery.stepRain(stepDt, params)
                 }
-                state.waterSurface.syncRippleUniforms()
-                state.waterSurface.syncWakeUniforms()
-                if (params.mode == SimulationMode.COASTAL_SHORE) {
-                    state.swashDtAccum += scaledDt
-                    state.swashFrameCounter++
-                    val stride = state.governor.effectiveTier.swashStepStride.coerceAtLeast(1)
-                    if (state.swashFrameCounter >= stride) {
-                        state.waterSurface.stepCoastalSwash(state.swashDtAccum.coerceAtMost(0.06f), state.simTime, params)
-                        state.swashDtAccum = 0f
-                        state.swashFrameCounter = 0
-                    }
-                    state.reefFishFlock.update(state.simTime, state.waterSurface)
-                }
-            }
-            if (params.mode == SimulationMode.COASTAL_SHORE) {
-                state.uploadCoastalSwashTextures(forceBaked = false)
-            }
-            // Optional Follow Boat camera pivot tracking while preserving user orbit & zoom
-            val followBoat = params.followBoatCamera && params.mode != SimulationMode.PARTICLE_TANK
-            if (followBoat) {
-                state.buoyancy.primaryBoat()?.let { boat ->
-                    val spec = BoatHullProfile.specFor(boat.vesselType)
-                    state.camera.setFollowTarget(boat.x, boat.y + spec.cameraFollowPivotY, boat.z)
-                }
-            } else if (wasFollowBoat) {
-                state.camera.restoreDefaultPivot(params.mode)
-            }
-            wasFollowBoat = followBoat
 
-            // Finalize current-frame camera BEFORE recentering & stamping wakes so wakes lock 1:1 to rendered boat transoms.
-            // Anchor the 128m physical wake & foam fields on the active vessel so zoomed-out cameras (74-150m on the 41.5m Freighter) never clip the ship's wake patch.
-            val anchorBoat = state.buoyancy.primaryBoat()
-            state.camera.update(dt, state.simTime, params, state.waterSurface, primaryBoat = anchorBoat)
-            val fieldAnchorX = anchorBoat?.x ?: state.camera.camPos[0]
-            val fieldAnchorZ = anchorBoat?.z ?: state.camera.camPos[2]
-            state.waterSurface.recenterWorldFields(fieldAnchorX, fieldAnchorZ)
-            if (!params.paused) {
+                // 2. Recenter (aft-biased along vessel heading) & advance 192x192 isotropic 16-bit boat wakes BEFORE coastal SWE
+                val anchorBoatNow = state.buoyancy.primaryBoat()
+                val aftBias = if (anchorBoatNow != null) 24.0f else 0f
+                val fieldAnchorX = if (anchorBoatNow != null) anchorBoatNow.x - kotlin.math.sin(anchorBoatNow.yaw) * aftBias else state.camera.camPos[0]
+                val fieldAnchorZ = if (anchorBoatNow != null) anchorBoatNow.z - kotlin.math.cos(anchorBoatNow.yaw) * aftBias else state.camera.camPos[2]
+                state.waterSurface.recenterWorldFields(fieldAnchorX, fieldAnchorZ, packNow = false)
                 for (body in state.buoyancy.bodies) {
                     if (body.kind == PropKind.BOAT && !body.isAirborne) {
                         state.waterSurface.stampWake(
@@ -242,13 +212,67 @@ class WaterEngineRenderer(
                             bowSliceIntensity = body.bowSliceIntensity,
                             vesselType = body.vesselType,
                             planingFactor = body.planingFactor,
-                            yawRate = body.vYaw
+                            yawRate = body.vYaw,
+                            bowPlungeSpeed = body.bowPlungeSpeed
                         )
                     }
                 }
+                if (scaledDt > 0f) {
+                    state.waterSurface.stepSurfaceFields(scaledDt, fieldAnchorX, fieldAnchorZ, params)
+                }
+
+                // 3. Every-frame 160x160 Coastal SWE reacts same-frame to fresh ocean swells, boat wakes & hulls
+                if (params.mode == SimulationMode.COASTAL_SHORE) {
+                    state.waterSurface.stepCoastalSwash(
+                        dt = scaledDt.coerceAtMost(0.05f),
+                        simTime = state.simTime,
+                        params = params,
+                        bodies = state.buoyancy.bodies
+                    )
+                    state.swashDtAccum = 0f
+                    state.swashFrameCounter = 0
+                    state.reefFishFlock.update(state.simTime, state.waterSurface)
+                }
+
+                // 4. Same-frame wave-impact splash solver reads freshly updated SWE + FFT surface (0-frame delay!)
+                var splashTime = state.simTime - scaledDt
+                for (s in 0 until subSteps) {
+                    splashTime += stepDt
+                    state.impactSplash.step(stepDt, splashTime, params, state.waterSurface, state.buoyancy)
+                }
+
+                state.waterSurface.syncRippleUniforms()
+                state.waterSurface.syncWakeUniforms()
+            } else {
+                val anchorBoatPaused = state.buoyancy.primaryBoat()
+                state.waterSurface.recenterWorldFields(
+                    anchorBoatPaused?.x ?: state.camera.camPos[0],
+                    anchorBoatPaused?.z ?: state.camera.camPos[2]
+                )
             }
-            state.waterSurface.stepSurfaceFields(scaledDt, fieldAnchorX, fieldAnchorZ, params)
+
+            if (params.mode == SimulationMode.COASTAL_SHORE) {
+                state.uploadCoastalSwashTextures(forceBaked = false)
+            }
             state.uploadWorldFieldTextures()
+
+            // Optional Orbit Follow-Boat pivot tracking when in ORBIT mode (BOAT_CHASE drives full stern tracking directly)
+            val followBoat = params.followBoatCamera &&
+                params.mode != SimulationMode.PARTICLE_TANK &&
+                params.cameraViewMode == CameraViewMode.ORBIT
+            if (followBoat) {
+                state.buoyancy.primaryBoat()?.let { boat ->
+                    val spec = BoatHullProfile.specFor(boat.vesselType)
+                    state.camera.setFollowTarget(boat.x, boat.y + spec.cameraFollowPivotY, boat.z)
+                }
+            } else if (wasFollowBoat && params.cameraViewMode == CameraViewMode.ORBIT) {
+                state.camera.restoreDefaultPivot(params.mode)
+            }
+            wasFollowBoat = followBoat
+
+            // Finalize current-frame camera against the finalized boat & water state
+            val anchorBoat = state.buoyancy.primaryBoat()
+            state.camera.update(dt, state.simTime, params, state.waterSurface, primaryBoat = anchorBoat)
         }
 
         val sunDir = computeSunDir(params.sunElevationDeg, params.sunAzimuthDeg)
@@ -336,8 +360,17 @@ class WaterEngineRenderer(
                 )
             }
 
-            // Waterline-anchored curling 3D hull spray sheets, silky mist plumes, 3D rising bubbles, transparent cabin glass & rain
-            tankAndSpray.drawHullSpraySheets(sunDir, stormFactor, params)
+            // Waterline-anchored curling 3D hull spray sheets, Stage 1 ballistic impact splash curtains, silky mist/droplets & 3D bubbles
+            tankAndSpray.drawHullSpraySheets(
+                sunDir, stormFactor, params,
+                hasDepth = useRefractionPass,
+                targetWidth = pass3W, targetHeight = pass3H
+            )
+            tankAndSpray.drawImpactSplashCurtains(
+                sunDir, stormFactor, params,
+                hasDepth = useRefractionPass,
+                targetWidth = pass3W, targetHeight = pass3H
+            )
             tankAndSpray.drawVolumetricSprayAndBubbles(
                 sunDir, stormFactor, params,
                 hasDepth = useRefractionPass,
@@ -407,14 +440,15 @@ class WaterEngineRenderer(
         val camViewChanged = appliedCamView != params.cameraViewMode
         val vesselChanged = appliedVesselType != params.vesselType
 
-        if (modeChanged || qualityChanged) {
+        if (modeChanged || (state.waterMesh == null && params.mode != SimulationMode.PARTICLE_TANK)) {
             if (params.mode != SimulationMode.PARTICLE_TANK) {
-                state.rebuildTerrainAndWaterMeshes(effectiveTier, params.mode)
+                state.rebuildTerrainAndWaterMeshes(effectiveTier, params.mode, rebuildWater = state.waterMesh == null)
             }
         }
         if (modeChanged) {
             state.camera.applyViewMode(params.cameraViewMode, params.mode, immediate = false)
             state.waterSurface.clearRipples()
+            state.impactSplash.clear()
             if (params.mode == SimulationMode.PARTICLE_TANK) {
                 state.pbfSolver.reset(params.activePreset, effectiveTier.pbfParticleCount)
             } else {
@@ -424,6 +458,7 @@ class WaterEngineRenderer(
                 }
             }
         } else if (presetChanged) {
+            state.impactSplash.clear()
             if (params.mode == SimulationMode.PARTICLE_TANK) {
                 state.pbfSolver.reset(params.activePreset, effectiveTier.pbfParticleCount)
             } else {
@@ -460,10 +495,11 @@ class WaterEngineRenderer(
                 is EngineCommand.Orbit -> state.camera.orbitBy(cmd.dxNorm, cmd.dyNorm, params.mode)
                 is EngineCommand.Zoom -> state.camera.zoomBy(cmd.scale, params.mode)
                 is EngineCommand.ResetCamera -> state.camera.applyViewMode(params.cameraViewMode, params.mode, immediate = false)
-                is EngineCommand.SetCameraViewMode -> state.camera.applyViewMode(cmd.mode, params.mode, immediate = false)
+                is EngineCommand.SetCameraViewMode -> state.camera.applyViewMode(cmd.mode, params.mode, immediate = false, preserveFromChase = cmd.preserveFromChase)
                 is EngineCommand.ClearProps -> state.buoyancy.clearAll()
                 is EngineCommand.ResetScene -> {
                     state.waterSurface.clearRipples()
+                    state.impactSplash.clear()
                     if (params.mode == SimulationMode.PARTICLE_TANK) {
                         state.pbfSolver.reset(params.activePreset, state.governor.effectiveTier.pbfParticleCount)
                     } else {

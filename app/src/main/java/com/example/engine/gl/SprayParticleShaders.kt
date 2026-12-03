@@ -284,42 +284,74 @@ internal object SprayParticleShaders {
         uniform vec3 uSunDir;
         uniform float uStormFactor;
         uniform float uTime;
+        uniform sampler2D uSceneDepthTex;
+        uniform int uHasDepth;
+        uniform vec2 uInvViewport;
+        uniform vec2 uNearFar;
 
         $GLSL_TONEMAP_COMMON
         $GLSL_NOISE_COMMON
         $GLSL_SKY_COMMON
 
+        float linearizeDepthSheet(float d, float nearP, float farP) {
+            return (nearP * farP) / max(farP - d * (farP - nearP), 0.0001);
+        }
+
         void main() {
             if (vAlpha <= 0.01) discard;
             float u = clamp(vUv.x, 0.0, 1.0);
             float v = clamp(vUv.y, 0.0, 1.0);
-            float isOuter = step(0.5, vLayerId);
+            float isImpactCurtain = step(1.5, vLayerId);
+            float isOuter = step(0.5, vLayerId) * (1.0 - isImpactCurtain);
+            // For impact curtains (vLayerId >= 2.0), vCurlSlope carries normalized ballistic age [0..1]
+            float impactAge = clamp(vCurlSlope, 0.0, 1.0) * isImpactCurtain;
 
-            // 2-stage turbulent curl domain warping -> organic branching froth fingers
-            float flow = uTime * (1.70 + vJetSpeed * 0.48 + isOuter * 0.35);
-            vec2 pBase = vec2(u * (2.6 + isOuter * 0.8) - flow, v * (6.8 + isOuter * 1.8) + isOuter * 4.3);
+            float softFade = 1.0;
+            if (uHasDepth == 1) {
+                vec2 screenUv = clamp(gl_FragCoord.xy * uInvViewport, vec2(0.001), vec2(0.999));
+                float partZ = linearizeDepthSheet(gl_FragCoord.z, uNearFar.x, uNearFar.y);
+                float sceneZ = linearizeDepthSheet(texture(uSceneDepthTex, screenUv).r, uNearFar.x, uNearFar.y);
+                softFade = smoothstep(0.0, 0.22, max(sceneZ - partZ, 0.0));
+            }
+
+            // 2-stage turbulent curl domain warping: isotropic billowy foam clumps for impact bursts, sheared fingers for bow sheets
+            float flow = uTime * (1.55 + vJetSpeed * 0.42 + isOuter * 0.35 + isImpactCurtain * 0.35);
+            vec2 pBow = vec2(u * (2.6 + isOuter * 0.8) - flow, v * (6.8 + isOuter * 1.8) + isOuter * 4.3);
+            vec2 pImpact = vec2(u * 3.1 - flow * 0.68, v * 3.8 + sin(u * 2.6 + v * 3.1) * 0.24);
+            vec2 pBase = mix(pBow, pImpact, isImpactCurtain);
             mat2 rot1 = mat2(0.80, -0.60, 0.60, 0.80);
             mat2 rot2 = mat2(0.54, 0.84, -0.84, 0.54);
             float wX = valueNoise(rot1 * pBase * 1.15 + vec2(1.9, 4.3)) - 0.5;
             float wY = valueNoise(rot2 * pBase * 1.30 + vec2(7.1, 2.6)) - 0.5;
-            vec2 warped = pBase + vec2(wX, wY) * (0.90 + u * 1.25);
+            vec2 warped = pBase + vec2(wX, wY) * (0.95 + u * 1.15 + impactAge * 0.72);
 
-            float fLarge = valueNoise(rot1 * vec2(warped.x * 1.05, warped.y * 1.65));
-            float fMid = valueNoise(rot2 * vec2(warped.x * 2.25 - flow * 0.40, warped.y * 2.85) + vec2(3.4, 1.8));
-            float fFine = valueNoise(rot1 * (warped * 4.90 - vec2(flow * 0.85, 0.0)) + vec2(fLarge * 1.55, fMid * 1.55));
-            float frothFingers = fLarge * 0.46 + fMid * 0.34 + fFine * 0.20;
+            float yAniso1 = mix(1.65, 1.08, isImpactCurtain);
+            float yAniso2 = mix(2.85, 1.35, isImpactCurtain);
+            float fLarge = valueNoise(rot1 * vec2(warped.x * 1.05, warped.y * yAniso1));
+            float fMid = valueNoise(rot2 * vec2(warped.x * 2.15 - flow * 0.36, warped.y * yAniso2) + vec2(3.4, 1.8));
+            float fFine = valueNoise(rot1 * (warped * 4.40 - vec2(flow * 0.72, 0.0)) + vec2(fLarge * 1.45, fMid * 1.45));
+            float frothFingers = fLarge * 0.48 + fMid * 0.34 + fFine * 0.18;
 
             float edgeProfile = fLarge * 0.52 + fMid * 0.32 + fFine * 0.16;
-            float irregularReach = 1.0 - smoothstep(0.36 + edgeProfile * 0.46, 0.66 + edgeProfile * 0.34, u);
-            float tornCrest = smoothstep(0.14 + u * (0.58 + isOuter * 0.10), 0.90, frothFingers + (1.0 - u) * (0.48 - isOuter * 0.12));
+            // Age-driven rim erosion dissolves rising/falling impact bursts into ragged whitewater clumps and droplets
+            float erosion = impactAge * 0.38;
+            float irregularReach = 1.0 - smoothstep(0.40 + edgeProfile * 0.44 - erosion, 0.72 + edgeProfile * 0.30 - erosion * 0.62, u);
+            float tornCrest = smoothstep(
+                mix(0.14, 0.08, isImpactCurtain) + u * (0.56 + isOuter * 0.10) + erosion * 0.48,
+                0.88,
+                frothFingers + (1.0 - u) * (mix(0.48, 0.62, isImpactCurtain) - isOuter * 0.12)
+            );
 
-            float rootBlend = smoothstep(0.0, mix(0.035, 0.14, isOuter), u);
-            float bowSternFade = smoothstep(0.0, 0.12, v) * (1.0 - smoothstep(0.82, 1.0, v));
+            float rootBlend = smoothstep(0.0, mix(0.035, 0.10, max(isOuter, isImpactCurtain * 0.4)), u);
+            float bowSternFade = smoothstep(0.0, mix(0.14, 0.18, isImpactCurtain), v) * (1.0 - smoothstep(mix(0.84, 0.80, isImpactCurtain), 1.0, v));
 
-            float liquidVeil = (1.0 - isOuter) * (1.0 - smoothstep(0.06, 0.62, u)) * (0.56 + 0.44 * fLarge);
-            float frothyPlumes = smoothstep(0.28 + isOuter * 0.08, 0.80, frothFingers + (1.0 - u) * 0.18) * (0.42 + 0.58 * smoothstep(0.06, 0.44, u));
-            float dropletFlecks = pow(clamp(fFine * fMid * 1.65, 0.0, 1.0), 3.0) * smoothstep(0.25, 0.82, u);
-            float density = clamp(max(liquidVeil * 0.84, frothyPlumes * 0.96 + dropletFlecks * 0.55) * irregularReach * tornCrest * rootBlend * bowSternFade, 0.0, 1.0);
+            float bowVeil = (1.0 - isOuter) * (1.0 - smoothstep(0.06, 0.62, u)) * (0.56 + 0.44 * fLarge);
+            // Dense aerated whitewater burst body hugging the rock contact root before shredding at the airborne crest
+            float impactCore = (1.0 - smoothstep(0.16, 0.78, u)) * (0.78 + 0.22 * fLarge) * (1.0 - impactAge * 0.42);
+            float liquidVeil = mix(bowVeil, impactCore, isImpactCurtain);
+            float frothyPlumes = smoothstep(mix(0.28, 0.22, isImpactCurtain) + isOuter * 0.08 + erosion * 0.30, 0.76, frothFingers + (1.0 - u) * mix(0.18, 0.30, isImpactCurtain)) * (0.48 + 0.52 * smoothstep(0.05, 0.42, u));
+            float dropletFlecks = pow(clamp(fFine * fMid * 1.72, 0.0, 1.0), 2.8) * smoothstep(0.20, 0.80, u);
+            float density = clamp(max(liquidVeil * mix(0.86, 0.98, isImpactCurtain), frothyPlumes * 0.98 + dropletFlecks * 0.68) * irregularReach * tornCrest * rootBlend * bowSternFade, 0.0, 1.0);
             if (density < 0.015) discard;
 
             vec3 sunDir = normalize(uSunDir);
@@ -327,17 +359,23 @@ internal object SprayParticleShaders {
             vec3 V = normalize(uCamPos - vWorldPos);
             float dayF = getDayFactor(sunDir);
             vec3 sunWhite = getCelestialLightColor(sunDir, uStormFactor);
-            vec3 aquaBase = mix(vec3(0.36, 0.78, 0.88), vec3(0.40, 0.52, 0.62), uStormFactor) * mix(0.22, 1.0, dayF);
+            vec3 aquaBase = mix(vec3(0.24, 0.74, 0.82), vec3(0.38, 0.52, 0.62), uStormFactor) * mix(0.22, 1.0, dayF);
             vec3 curlShadow = getCelestialAmbient(sunDir, uStormFactor, 0.62) * 1.65;
 
-            float archLight = clamp(0.58 + vCurlSlope * 0.32 + isOuter * 0.16, 0.28, 1.0);
-            float foamMix = clamp(smoothstep(0.05, 0.42, u) * 0.72 + frothyPlumes * 0.45 + isOuter * 0.30, 0.0, 1.0);
+            float slopeTerm = mix(vCurlSlope, 1.0 - u * 1.15, isImpactCurtain);
+            float archLight = clamp(0.60 + slopeTerm * 0.30 + isOuter * 0.16 + isImpactCurtain * 0.12, 0.30, 1.0);
+            float foamMix = clamp(
+                smoothstep(0.04, 0.38, u) * 0.74 + frothyPlumes * 0.46 + isOuter * 0.30 + isImpactCurtain * 0.48 + impactAge * 0.36,
+                0.0,
+                1.0
+            );
             vec3 shadedFoam = mix(curlShadow, sunWhite, archLight);
             float backLight = pow(clamp(dot(-V, L), 0.0001, 1.0), 2.2) * (1.0 - uStormFactor * 0.45);
-            vec3 col = mix(aquaBase * (0.72 + 0.34 * archLight), shadedFoam, foamMix) + sunWhite * (backLight * (0.55 + isOuter * 0.35) + dropletFlecks * 0.75);
+            vec3 col = mix(aquaBase * (0.72 + 0.36 * archLight), shadedFoam, foamMix) +
+                sunWhite * (backLight * (0.58 + isOuter * 0.35 + isImpactCurtain * 0.48) + dropletFlecks * 0.85);
 
-            float maxLayerAlpha = mix(0.86, 0.74, isOuter);
-            float finalAlpha = clamp(density * vAlpha * mix(0.94, 0.82, isOuter), 0.0, maxLayerAlpha);
+            float maxLayerAlpha = mix(0.86, mix(0.74, 0.92, isImpactCurtain), max(isOuter, isImpactCurtain));
+            float finalAlpha = clamp(density * vAlpha * softFade * mix(0.94, mix(0.82, 0.98, isImpactCurtain), max(isOuter, isImpactCurtain)), 0.0, maxLayerAlpha);
             fragColor = vec4(acesToneMap(col * 1.15), finalAlpha);
         }
     """

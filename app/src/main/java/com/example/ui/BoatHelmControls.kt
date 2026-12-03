@@ -1,8 +1,9 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Anchor
 import androidx.compose.material.icons.filled.DirectionsBoat
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,8 +40,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +82,7 @@ import kotlin.math.hypot
 fun BoatHelmCluster(
     activeVessel: VesselType,
     anchored: Boolean,
+    followingBoat: Boolean,
     grounded: Boolean,
     planing: Boolean,
     airborne: Boolean,
@@ -86,6 +91,7 @@ fun BoatHelmCluster(
     onSelectVessel: (VesselType) -> Unit,
     onBoatControl: (throttle: Float, steer: Float) -> Unit,
     onToggleAnchor: () -> Unit,
+    onToggleFollowBoat: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var switcherExpanded by remember { mutableStateOf(false) }
@@ -168,6 +174,36 @@ fun BoatHelmCluster(
                         contentDescription = stringResource(R.string.cd_toggle_anchor),
                         tint = if (anchored) AbyssalSlate else IceWhite,
                         modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Surface(
+                color = if (followingBoat) ShallowReefTeal else GlassPanelSurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, if (followingBoat) ShallowReefTeal else GlassHairlineBorder),
+                modifier = Modifier
+                    .testTag("boat_follow_button")
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onToggleFollowBoat)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MyLocation,
+                        contentDescription = stringResource(R.string.cd_follow_boat),
+                        tint = if (followingBoat) AbyssalSlate else ShallowReefTeal,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.action_follow_boat),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (followingBoat) AbyssalSlate else IceWhite,
+                        maxLines = 1
                     )
                 }
             }
@@ -302,25 +338,17 @@ private fun BoatVirtualThumbstick(
     val knobRadiusPx = with(density) { knobRadiusDp.toPx() }
     val maxTravelPx = (padRadiusPx - knobRadiusPx - with(density) { 6.dp.toPx() }).coerceAtLeast(1f)
 
-    var isDragging by remember { mutableStateOf(false) }
-    var rawOffset by remember { mutableStateOf(Offset.Zero) }
+    val isDraggingState = remember { mutableStateOf(false) }
+    val stickAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val coroutineScope = rememberCoroutineScope()
     val latestOnControl by rememberUpdatedState(onBoatControl)
     val latestAnchored by rememberUpdatedState(anchored)
-
-    val animatedOffset by animateOffsetAsState(
-        targetValue = if (isDragging) rawOffset else Offset.Zero,
-        animationSpec = spring(
-            dampingRatio = 0.68f,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "helm_thumbstick_offset"
-    )
 
     // Ensure throttle/steer cleanly zero out if anchor drops or HUD disappears while dragging
     LaunchedEffect(anchored) {
         if (anchored) {
-            isDragging = false
-            rawOffset = Offset.Zero
+            isDraggingState.value = false
+            stickAnim.snapTo(Offset.Zero)
             latestOnControl(0f, 0f)
         }
     }
@@ -352,7 +380,7 @@ private fun BoatVirtualThumbstick(
                         } else {
                             delta
                         }
-                        rawOffset = clamped
+                        coroutineScope.launch { stickAnim.snapTo(clamped) }
                         val normX = (clamped.x / maxTravelPx).coerceIn(-1f, 1f)
                         val normY = (-clamped.y / maxTravelPx).coerceIn(-1f, 1f)
                         val mag = hypot(normX, normY)
@@ -365,7 +393,7 @@ private fun BoatVirtualThumbstick(
                     }
 
                     if (!latestAnchored) {
-                        isDragging = true
+                        isDraggingState.value = true
                         updateFromPosition(down.position)
                     }
 
@@ -379,22 +407,31 @@ private fun BoatVirtualThumbstick(
                             }
                             change.consume()
                             if (!latestAnchored) {
-                                isDragging = true
+                                isDraggingState.value = true
                                 updateFromPosition(change.position)
                             }
                         }
                     } finally {
-                        isDragging = false
-                        rawOffset = Offset.Zero
+                        isDraggingState.value = false
                         latestOnControl(0f, 0f)
+                        coroutineScope.launch {
+                            stickAnim.animateTo(
+                                targetValue = Offset.Zero,
+                                animationSpec = spring(
+                                    dampingRatio = 0.68f,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
+                        }
                     }
                 }
             }
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
+            val isDragging = isDraggingState.value
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
             val outerR = size.minDimension * 0.5f - 1.5.dp.toPx()
-            val offset = animatedOffset
+            val offset = stickAnim.value
             val knobCenter = center + offset
             val isReverse = offset.y > 6.dp.toPx()
             val accentColor = when {

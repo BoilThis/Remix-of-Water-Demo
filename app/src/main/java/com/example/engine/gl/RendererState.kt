@@ -9,6 +9,7 @@ import com.example.engine.physics.CoastalSwashField
 import com.example.engine.physics.FftOceanSpectrum
 import com.example.engine.physics.PbfFluidSolver
 import com.example.engine.physics.WaterSurfaceField
+import com.example.engine.physics.WaveImpactSplashSolver
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -19,6 +20,7 @@ internal class RendererState {
     val camera = OrbitCamera()
     val waterSurface = WaterSurfaceField()
     val buoyancy = BuoyancySolver()
+    val impactSplash = WaveImpactSplashSolver()
     val pbfSolver = PbfFluidSolver()
     val governor = AdaptiveFrameGovernor(QualityTier.HIGH)
     val targets = GlRenderTargets()
@@ -82,10 +84,15 @@ internal class RendererState {
     var wakeTex = 0
     var coastalTex = 0
     var swashTex = 0
+    var swashFlowTex = 0
     var bathyTex = 0
     var cloudVolTex = 0
     var clipOuter = 80f
-    val clipSnap = 2.2f
+    var clipBaseSpacing = 0.55f
+    var clipHalfSegs = 20f
+    var clipMaxRing = 6f
+    var clipMorphStart = 0.62f
+    var clipMorphEnd = 0.86f
 
     // Dynamic GPU streaming buffers
     var pbfInstanceVbo = 0
@@ -106,6 +113,18 @@ internal class RendererState {
     var spraySheetIndexCount = 0
     val spraySheetVertData = FloatArray(sheetLayers * 2 * sheetRows * sheetCols * sheetVertFloats)
     lateinit var spraySheetVertBuffer: FloatBuffer
+
+    // Pooled Stage 1 3D ballistic liquid impact splash curtains (14 curtains x 7 span rows x 7 arc cols)
+    val impactCurtainRows = 7
+    val impactCurtainCols = 7
+    var impactCurtainVao = 0
+    var impactCurtainVbo = 0
+    var impactCurtainEbo = 0
+    var impactCurtainIndexCountPerSlot = 0
+    val impactCurtainVertData = FloatArray(
+        WaveImpactSplashSolver.MAX_CURTAINS * impactCurtainRows * impactCurtainCols * sheetVertFloats
+    )
+    lateinit var impactCurtainVertBuffer: FloatBuffer
 
     var weatherVao = 0
     var weatherVbo = 0
@@ -163,7 +182,7 @@ internal class RendererState {
         GLES30.glUniform1i(uLoc(program, "uShadowPcfTaps"), governor.effectiveTier.shadowPcfTaps)
     }
 
-    /** Swash sheet (unit 3) and FFT height (unit 4) for wet sand, rocks, pilings, and hull stains. */
+    /** Swash depth/wetness (unit 3), FFT height (unit 4), and SWE flow/overtop sheet (unit 5) for rocks, pilings & hulls. */
     fun bindSolidWetnessTextures(program: Int, params: com.example.engine.model.SimulationParams) {
         val hasSwash = params.mode == SimulationMode.COASTAL_SHORE && swashTex != 0
         GLES30.glUniform1i(uLoc(program, "uHasCoastalSwash"), if (hasSwash) 1 else 0)
@@ -173,6 +192,9 @@ internal class RendererState {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fftDispTex0)
         GLES30.glUniform1i(uLoc(program, "uDispTex0"), 4)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (swashFlowTex != 0) swashFlowTex else fftNormTex0)
+        GLES30.glUniform1i(uLoc(program, "uSwashFlowTex"), 5)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
@@ -379,6 +401,65 @@ internal class RendererState {
         GLES30.glBindVertexArray(0)
     }
 
+    fun initImpactCurtainMesh() {
+        val slots = WaveImpactSplashSolver.MAX_CURTAINS
+        val vertsPerSlot = impactCurtainRows * impactCurtainCols
+        val totalVerts = slots * vertsPerSlot
+        val strideBytes = sheetVertFloats * 4
+        impactCurtainVertBuffer = ByteBuffer.allocateDirect(totalVerts * strideBytes)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+
+        val quadsPerSlot = (impactCurtainRows - 1) * (impactCurtainCols - 1)
+        impactCurtainIndexCountPerSlot = quadsPerSlot * 6
+        val indices = ShortArray(slots * impactCurtainIndexCountPerSlot)
+        var ptr = 0
+        for (slot in 0 until slots) {
+            val baseVert = slot * vertsPerSlot
+            for (r in 0 until impactCurtainRows - 1) {
+                for (c in 0 until impactCurtainCols - 1) {
+                    val v00 = (baseVert + r * impactCurtainCols + c).toShort()
+                    val v10 = (baseVert + (r + 1) * impactCurtainCols + c).toShort()
+                    val v01 = (baseVert + r * impactCurtainCols + (c + 1)).toShort()
+                    val v11 = (baseVert + (r + 1) * impactCurtainCols + (c + 1)).toShort()
+                    indices[ptr++] = v00
+                    indices[ptr++] = v10
+                    indices[ptr++] = v11
+                    indices[ptr++] = v00
+                    indices[ptr++] = v11
+                    indices[ptr++] = v01
+                }
+            }
+        }
+        val idxBuf = ByteBuffer.allocateDirect(indices.size * 2)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+            .put(indices)
+        idxBuf.position(0)
+
+        val vaos = IntArray(1)
+        val bufs = IntArray(2)
+        GLES30.glGenVertexArrays(1, vaos, 0)
+        GLES30.glGenBuffers(2, bufs, 0)
+        impactCurtainVao = vaos[0]
+        impactCurtainVbo = bufs[0]
+        impactCurtainEbo = bufs[1]
+
+        GLES30.glBindVertexArray(impactCurtainVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, impactCurtainVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, totalVerts * strideBytes, null, GLES30.GL_STREAM_DRAW)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, impactCurtainEbo)
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, idxBuf, GLES30.GL_STATIC_DRAW)
+
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, strideBytes, 12)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, strideBytes, 28)
+        GLES30.glBindVertexArray(0)
+    }
+
     fun initWeatherBuffer() {
         weatherBuffer = ByteBuffer.allocateDirect(maxWeatherPts * 5 * 4)
             .order(ByteOrder.nativeOrder())
@@ -429,32 +510,38 @@ internal class RendererState {
     }
 
     fun initWorldFieldTextures() {
-        if (foamTex != 0 || wakeTex != 0 || coastalTex != 0 || swashTex != 0 || bathyTex != 0) {
-            GLES30.glDeleteTextures(5, intArrayOf(foamTex, wakeTex, coastalTex, swashTex, bathyTex), 0)
+        if (foamTex != 0 || wakeTex != 0 || coastalTex != 0 || swashTex != 0 || swashFlowTex != 0 || bathyTex != 0) {
+            GLES30.glDeleteTextures(6, intArrayOf(foamTex, wakeTex, coastalTex, swashTex, swashFlowTex, bathyTex), 0)
             foamTex = 0
             wakeTex = 0
             coastalTex = 0
             swashTex = 0
+            swashFlowTex = 0
             bathyTex = 0
         }
-        val ids = IntArray(5)
-        GLES30.glGenTextures(5, ids, 0)
+        val ids = IntArray(6)
+        GLES30.glGenTextures(6, ids, 0)
         foamTex = ids[0]
         wakeTex = ids[1]
         coastalTex = ids[2]
         swashTex = ids[3]
-        bathyTex = ids[4]
+        swashFlowTex = ids[4]
+        bathyTex = ids[5]
         allocFieldTexture(foamTex, waterSurface.foamField.resolution)
-        allocFieldTexture(wakeTex, waterSurface.wakeField.resolution)
+        allocHalfFloatTexture(wakeTex, waterSurface.wakeField.resolution)
         allocFieldTexture(coastalTex, CoastalSwashField.BAKE_N)
         allocFieldTexture(swashTex, CoastalSwashField.SWASH_N)
+        allocFieldTexture(swashFlowTex, CoastalSwashField.SWASH_N)
         allocHalfFloatTexture(bathyTex, CoastalSwashField.BAKE_N)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     }
 
     fun uploadCoastalSwashTextures(forceBaked: Boolean) {
         val coastal = waterSurface.coastalSwash
-        if ((forceBaked || coastal.bakedDirty) && coastal.bakedReady) {
+        val needBaked = (forceBaked || coastal.bakedDirty) && coastal.bakedReady
+        val needSwash = swashTex != 0 && (forceBaked || coastal.swashDirty)
+        if (!needBaked && !needSwash) return
+        if (needBaked) {
             if (coastalTex != 0) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, coastalTex)
                 GLES30.glTexSubImage2D(
@@ -480,6 +567,14 @@ internal class RendererState {
                 CoastalSwashField.SWASH_N, CoastalSwashField.SWASH_N,
                 GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, coastal.dynamicSwashBuffer
             )
+            if (swashFlowTex != 0) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, swashFlowTex)
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                    CoastalSwashField.SWASH_N, CoastalSwashField.SWASH_N,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, coastal.dynamicFlowBuffer
+                )
+            }
             coastal.markSwashUploaded()
         }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
@@ -525,19 +620,26 @@ internal class RendererState {
 
     fun uploadWorldFieldTextures() {
         val foam = waterSurface.foamField
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, foamTex)
-        GLES30.glTexSubImage2D(
-            GLES30.GL_TEXTURE_2D, 0, 0, 0,
-            foam.resolution, foam.resolution,
-            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, foam.upload
-        )
         val wake = waterSurface.wakeField
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, wakeTex)
-        GLES30.glTexSubImage2D(
-            GLES30.GL_TEXTURE_2D, 0, 0, 0,
-            wake.resolution, wake.resolution,
-            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, wake.upload
-        )
+        if (!foam.uploadDirty && !wake.uploadDirty) return
+        if (foam.uploadDirty) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, foamTex)
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                foam.resolution, foam.resolution,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, foam.upload
+            )
+            foam.markUploaded()
+        }
+        if (wake.uploadDirty) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, wakeTex)
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                wake.resolution, wake.resolution,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, wake.uploadHalf
+            )
+            wake.markUploaded()
+        }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     }
 
@@ -605,22 +707,20 @@ internal class RendererState {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     }
 
-    fun rebuildTerrainAndWaterMeshes(quality: QualityTier, mode: SimulationMode) {
-        waterMesh?.destroy()
+    fun rebuildTerrainAndWaterMeshes(quality: QualityTier, mode: SimulationMode, rebuildWater: Boolean = true) {
+        if (rebuildWater || waterMesh == null) {
+            waterMesh?.destroy()
+            val (mesh, geo) = MeshBuilder.createClipmapWater(rings = 7, segments = 40, baseSpacing = 0.55f)
+            waterMesh = mesh
+            clipOuter = geo.outerExtent
+            clipBaseSpacing = geo.baseSpacing
+            clipHalfSegs = geo.halfSegments.toFloat()
+            clipMaxRing = (geo.rings - 1).toFloat()
+            clipMorphStart = geo.morphStart
+            clipMorphEnd = geo.morphEnd
+        }
         seabedMesh?.destroy()
-        val rings = when (quality) {
-            QualityTier.LOW -> 5
-            QualityTier.MEDIUM -> 6
-            QualityTier.HIGH -> 6
-        }
-        val segments = when (quality) {
-            QualityTier.LOW -> 24
-            QualityTier.MEDIUM -> 26
-            QualityTier.HIGH -> 28
-        }
-        val clip = MeshBuilder.createClipmapWater(rings, segments)
-        waterMesh = clip.first
-        clipOuter = clip.second
-        seabedMesh = MeshBuilder.createSeabedGrid(quality.gridResolution, mode, waterSurface)
+        val seabedRes = (quality.gridResolution + 48).coerceIn(160, 192)
+        seabedMesh = MeshBuilder.createSeabedGrid(seabedRes, mode, waterSurface)
     }
 }

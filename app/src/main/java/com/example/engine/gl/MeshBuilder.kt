@@ -46,9 +46,9 @@ object MeshBuilder {
         return uploadPos2Mesh(verts, indices)
     }
 
-    fun createClipmapWater(rings: Int, segments: Int = 24): Pair<GlMesh, Float> {
-        val geo = ClipmapBuilder.build(rings = rings, segments = segments)
-        return uploadClipMesh(geo.vertices, geo.indices) to geo.outerExtent
+    fun createClipmapWater(rings: Int, segments: Int = 40, baseSpacing: Float = 0.55f): Pair<GlMesh, ClipmapBuilder.Geometry> {
+        val geo = ClipmapBuilder.build(rings = rings, segments = segments, baseSpacing = baseSpacing)
+        return uploadClipMesh(geo.vertices, geo.indices) to geo
     }
 
     /**
@@ -84,13 +84,16 @@ object MeshBuilder {
         return (dx * mul) to (dz * mul)
     }
 
-    private fun mapToSeabedDisk(tx: Float, tz: Float): Pair<Float, Float> {
+    internal fun mapToSeabedDisk(tx: Float, tz: Float): Pair<Float, Float> {
         val dx = tx * sqrt((1f - 0.5f * tz * tz).coerceAtLeast(0f))
         val dz = tz * sqrt((1f - 0.5f * tx * tx).coerceAtLeast(0f))
         val r = sqrt(dx * dx + dz * dz)
         if (r < 1e-5f) return 0f to 0f
-        // Concentrate vertex resolution across the 0..60m cove/beach/islet shallows while still spanning 180m seafloor
-        val scaledR = r * 40f + r * r * r * 140f
+        // Keep uniform ~1.0-1.2m vertex density across the 0..80m cove, main beach, AND steep West/East Islets
+        // before stretching smoothly via r^9 across the deep underwater outer apron to the 180m horizon.
+        val r3 = r * r * r
+        val r9 = r3 * r3 * r3
+        val scaledR = r * 100f + r9 * 80f
         val mul = scaledR / r
         return (dx * mul) to (dz * mul)
     }
@@ -99,7 +102,7 @@ object MeshBuilder {
      * Circular radial bathymetry seabed & tropical island mesh built from WaterSurfaceField.
      */
     fun createSeabedGrid(resolution: Int, mode: SimulationMode, surface: WaterSurfaceField): GlMesh {
-        val n = resolution.coerceIn(96, 160)
+        val n = resolution.coerceIn(144, 192)
         val vertCount = (n + 1) * (n + 1)
         val verts = FloatArray(vertCount * 6)
         val eps = 0.25f
@@ -821,9 +824,9 @@ object MeshBuilder {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, bufs[0])
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, verts.size * 4, toFloatBuffer(verts), GLES30.GL_STATIC_DRAW)
         GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 20, 0)
+        GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 24, 0)
         GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 1, GLES30.GL_FLOAT, false, 20, 16)
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 24, 16)
 
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, bufs[1])
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 4, toIntBuffer(indices), GLES30.GL_STATIC_DRAW)

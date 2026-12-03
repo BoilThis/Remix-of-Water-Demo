@@ -8,9 +8,10 @@ import com.example.engine.model.QualityTier
 import com.example.engine.model.SimulationMode
 import com.example.engine.model.SimulationParams
 import com.example.engine.model.WaterColorMode
+import com.example.engine.physics.BoatHullProfile
+import com.example.engine.physics.DispersiveWakeField
 import com.example.engine.physics.WaterSurfaceField
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.sin
 
 internal class WaterAndVesselPasses(private val state: RendererState) {
@@ -40,19 +41,30 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
             state.waterSurface.fftSpectrum.tileL1,
             state.waterSurface.fftSpectrum.tileL2
         )
-        val originX = floor(state.camera.camPos[0] / state.clipSnap) * state.clipSnap
-        val originZ = floor(state.camera.camPos[2] / state.clipSnap) * state.clipSnap
-        GLES30.glUniform2f(state.uLoc(waterProg, "uClipOrigin"), originX, originZ)
+        GLES30.glUniform2f(state.uLoc(waterProg, "uCamXZ"), state.camera.camPos[0], state.camera.camPos[2])
+        GLES30.glUniform4f(
+            state.uLoc(waterProg, "uClipParams"),
+            state.clipBaseSpacing,
+            state.clipHalfSegs,
+            state.clipMaxRing,
+            state.clipMorphEnd
+        )
+        GLES30.glUniform1f(state.uLoc(waterProg, "uClipMorphStart"), state.clipMorphStart)
         GLES30.glUniform2f(
             state.uLoc(waterProg, "uFarFade"),
-            state.clipOuter * 0.18f,
-            state.clipOuter * 0.99f
+            minOf(state.clipOuter * 0.22f, 155f),
+            minOf(state.clipOuter * 0.98f, 480f)
         )
 
-        // Bind 5 Multi-Cascade JONSWAP 2D FFT textures
+        // Unit 0: Real-time 128x128 SWE velocity, overtop sheet & bore map (fragment shader stays <= 16 units!)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (state.swashFlowTex != 0) state.swashFlowTex else state.fftNormTex0)
+        GLES30.glUniform1i(state.uLoc(waterProg, "uSwashFlowTex"), 0)
+
+        // Vertex-only Cascade 0 FFT displacement texture on unit 16 (keeps WATER_FRAG at exactly 16 samplers)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE16)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.fftDispTex0)
-        GLES30.glUniform1i(state.uLoc(waterProg, "uDispTex0"), 0)
+        GLES30.glUniform1i(state.uLoc(waterProg, "uDispTex0"), 16)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.fftNormTex0)
@@ -98,8 +110,6 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE9)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, state.wakeTex)
         GLES30.glUniform1i(state.uLoc(waterProg, "uWakeTex"), 9)
-        GLES30.glUniform1i(state.uLoc(waterProg, "uGpuHeightTex"), 0)
-        GLES30.glUniform1i(state.uLoc(waterProg, "uUseGpuHeight"), 0)
         val hasBathy = modeInt == 1 && state.bathyTex != 0
         GLES30.glUniform1i(state.uLoc(waterProg, "uHasBathyTex"), if (hasBathy) 1 else 0)
         if (hasBathy) {
@@ -113,6 +123,20 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
         GLES30.glUniform1f(state.uLoc(waterProg, "uFoamWorldSize"), foam.worldSize)
         GLES30.glUniform1f(state.uLoc(waterProg, "uWakeWorldSize"), wake.worldSize)
         GLES30.glUniform1f(state.uLoc(waterProg, "uWakeInvRes"), 1f / wake.resolution)
+        GLES30.glUniform1f(state.uLoc(waterProg, "uWakeEncodeScale"), DispersiveWakeField.ENCODE_SCALE)
+
+        // Live active vessel hull-cavity & wave-parting uniforms (carves hull footprint, parts swells, keeps interior dry)
+        val activeBoat = state.buoyancy.primaryBoat()
+        if (activeBoat != null && !activeBoat.isAirborne) {
+            val spec = BoatHullProfile.specFor(activeBoat.vesselType)
+            val fwdSpeed = activeBoat.vx * sin(activeBoat.yaw) + activeBoat.vz * cos(activeBoat.yaw)
+            GLES30.glUniform1i(state.uLoc(waterProg, "uHasHullCavity"), 1)
+            GLES30.glUniform4f(state.uLoc(waterProg, "uHullPosYaw"), activeBoat.x, activeBoat.y, activeBoat.z, activeBoat.yaw)
+            GLES30.glUniform4f(state.uLoc(waterProg, "uHullDims"), spec.halfLength, spec.halfWidth, spec.draftDepth, spec.sternZ)
+            GLES30.glUniform4f(state.uLoc(waterProg, "uHullKinematics"), fwdSpeed, activeBoat.planingFactor, activeBoat.roll, activeBoat.pitch)
+        } else {
+            GLES30.glUniform1i(state.uLoc(waterProg, "uHasHullCavity"), 0)
+        }
         val jerlov = params.colorMode == WaterColorMode.JERLOV
         GLES30.glUniform1i(state.uLoc(waterProg, "uColorMode"), if (jerlov) 1 else 0)
         GLES30.glUniform3f(
@@ -126,8 +150,8 @@ internal class WaterAndVesselPasses(private val state: RendererState) {
             !hasSceneRefraction -> 0
             state.camera.isUnderwater -> 0
             state.governor.effectiveTier == QualityTier.LOW -> 0
-            state.governor.effectiveTier == QualityTier.MEDIUM -> 8
-            else -> 14
+            state.governor.effectiveTier == QualityTier.MEDIUM -> 6
+            else -> 10
         }
         GLES30.glUniform1i(state.uLoc(waterProg, "uSsrSteps"), ssrSteps)
 

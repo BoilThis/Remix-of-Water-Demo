@@ -25,7 +25,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -70,15 +69,14 @@ fun SkyFlightCluster(
     onSkyFlightControl: (forward: Float, strafe: Float, vertical: Float, boost: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var stickForward by remember { mutableFloatStateOf(0f) }
-    var stickStrafe by remember { mutableFloatStateOf(0f) }
+    val stickAxes = remember { FloatArray(2) } // [forward, strafe] — non-state to avoid recomposing HUD on drag
     var boostEnabled by remember { mutableStateOf(false) }
 
     val latestCallback by rememberUpdatedState(onSkyFlightControl)
 
     fun pushFlightInput(
-        fwd: Float = stickForward,
-        str: Float = stickStrafe,
+        fwd: Float = stickAxes[0],
+        str: Float = stickAxes[1],
         boost: Boolean = boostEnabled
     ) {
         latestCallback(fwd, str, 0f, boost)
@@ -168,8 +166,8 @@ fun SkyFlightCluster(
         SkyVirtualFlightStick(
             boostEnabled = boostEnabled,
             onMoveInput = { fwd, str ->
-                stickForward = fwd
-                stickStrafe = str
+                stickAxes[0] = fwd
+                stickAxes[1] = str
                 pushFlightInput(fwd = fwd, str = str)
             }
         )
@@ -188,8 +186,8 @@ private fun SkyVirtualFlightStick(
     val knobRadiusPx = with(density) { knobRadiusDp.toPx() }
     val maxTravelPx = (padRadiusPx - knobRadiusPx - with(density) { 6.dp.toPx() }).coerceAtLeast(1f)
 
-    var isDragging by remember { mutableStateOf(false) }
-    var rawOffset by remember { mutableStateOf(Offset.Zero) }
+    val isDraggingState = remember { mutableStateOf(false) }
+    val rawOffsetState = remember { mutableStateOf(Offset.Zero) }
     val latestOnMove by rememberUpdatedState(onMoveInput)
 
     val cdStick = stringResource(R.string.cd_sky_flight_stick)
@@ -214,7 +212,7 @@ private fun SkyVirtualFlightStick(
                         } else {
                             delta
                         }
-                        rawOffset = clamped
+                        rawOffsetState.value = clamped
                         val normX = (clamped.x / maxTravelPx).coerceIn(-1f, 1f)
                         val normY = (-clamped.y / maxTravelPx).coerceIn(-1f, 1f)
                         val mag = hypot(normX, normY)
@@ -226,7 +224,7 @@ private fun SkyVirtualFlightStick(
                         }
                     }
 
-                    isDragging = true
+                    isDraggingState.value = true
                     updateFromPosition(down.position)
 
                     try {
@@ -241,17 +239,18 @@ private fun SkyVirtualFlightStick(
                             updateFromPosition(change.position)
                         }
                     } finally {
-                        isDragging = false
-                        rawOffset = Offset.Zero
+                        isDraggingState.value = false
+                        rawOffsetState.value = Offset.Zero
                         latestOnMove(0f, 0f)
                     }
                 }
             }
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
+            val isDragging = isDraggingState.value
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
             val outerR = size.minDimension * 0.5f - 1.5.dp.toPx()
-            val offset = if (isDragging) rawOffset else Offset.Zero
+            val offset = if (isDragging) rawOffsetState.value else Offset.Zero
             val knobCenter = center + offset
             val accentColor = if (boostEnabled) BuoySafetyAmber else OceanicCyan
 
